@@ -122,7 +122,8 @@ class MessageApi {
     return mapList(data, PrivateMessage.fromJson);
   }
 
-  /// 按会话拉未读私聊（PENDING/DELIVERED）。GET /message/private/loadUnreadByChat。
+  /// 按会话拉补洞私聊（含 PENDING/DELIVERED/READED 最近一批）。
+  /// GET /message/private/loadUnreadByChat。
   Future<List<PrivateMessage>> loadUnreadPrivateByChat(int friendId) async {
     final data = await _c.get<dynamic>('/message/private/loadUnreadByChat',
         query: {'friendId': friendId});

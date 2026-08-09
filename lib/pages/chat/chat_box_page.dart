@@ -294,8 +294,8 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
           await store.findChat(widget.chatType, widget.targetId);
       final unreadBefore = existingChat?.unreadCount ?? 0;
       if (widget.chatType == ChatType.private) {
-        unawaited(store.activePrivateChat(widget.targetId));
-        unawaited(store.syncPrivateReadStatus(widget.targetId));
+        // 私聊：禁止在补洞完成前 PUT 已读（否则服务端 READED 后旧补洞接口看不到漏洞）。
+        // 先拉离线/补洞，再在 _pullOfflineAndFinish 里 activePrivateChat。
         unawaited(_loadPrivateFriendProfile());
       } else if (widget.chatType == ChatType.group) {
         unawaited(store.activeGroupChat(widget.targetId));
@@ -304,7 +304,9 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
         await store.resetUnread(widget.chatType, widget.targetId);
       }
 
-      if (_shouldThrottleOfflinePull(unreadCount: unreadBefore)) {
+      // 私聊不节流：需保证进入会话总能补 READED 空洞。
+      if (widget.chatType != ChatType.private &&
+          _shouldThrottleOfflinePull(unreadCount: unreadBefore)) {
         log.i(
           '[ChatBox] skip offline pull(throttled) '
           '${widget.chatType}/${widget.targetId}',
@@ -341,6 +343,7 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
   }
 
   /// 对齐 uniapp `loadChatOfflineMessages().then(...)`：后台拉取，不阻塞首屏。
+  /// 私聊：补洞完成后再标已读（先拉后读）。
   Future<void> _pullOfflineAndFinish() async {
     _logViewMilestone('offline_pull_start');
     try {
@@ -349,6 +352,8 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
           .pullChatOffline(
             chatType: widget.chatType,
             targetId: widget.targetId,
+            // 私聊强制走全路径，避免 messagesLoaded 短路漏洞
+            force: widget.chatType == ChatType.private,
           );
       if (!mounted) return;
 
@@ -384,6 +389,12 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
       );
     } catch (_) {
       _logViewMilestone('offline_pull_failed');
+      // 拉取失败仍尽量上报已读（用已在本地的消息），避免角标永久卡住
+      if (mounted && widget.chatType == ChatType.private) {
+        try {
+          await ref.read(chatStoreProvider).activePrivateChat(widget.targetId);
+        } catch (_) {}
+      }
       if (mounted && _pendingInitialScroll) {
         setState(() => _pendingInitialScroll = false);
       }

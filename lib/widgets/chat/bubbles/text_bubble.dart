@@ -44,6 +44,10 @@ class TextBubble extends StatelessWidget {
     if (message.type == MessageType.tipTime) {
       return _TimeTip(time: message.sendTime);
     }
+    // type=RECALL 时 content 是消息 id，不能当正文；正确路径会改成 tipText。
+    if (message.type == MessageType.recall) {
+      return const SizedBox.shrink();
+    }
     if (message.type == MessageType.tipText ||
         message.status == MessageStatus.recall) {
       return _TimeTip(text: message.content ?? '');

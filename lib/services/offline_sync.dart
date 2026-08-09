@@ -104,7 +104,8 @@ class OfflineSync {
       final msgs =
           await ref.read(messageApiProvider).loadUnreadPrivateByChat(friendId);
       if (msgs.isEmpty) return 0;
-      // 未读数已由 sessionSummary 写入，补洞入库不得再 incrementUnread，也不走 tip。
+      // 补洞入库不得再 incrementUnread：未读角标由 sessionSummary/进会话逻辑管。
+      // 服务端现含 READED，用于修复「盲标已读后本地永久缺正文」。
       final chatStore = ref.read(chatStoreProvider);
       for (final m in msgs) {
         await chatStore.insertPrivate(m, incrementUnread: false);
@@ -116,14 +117,18 @@ class OfflineSync {
         await db.chatDao.bumpLastMsgId(ChatType.private, friendId, maxId);
       }
       log.i(
-        '[Offline] unread byChat friend=$friendId count=${msgs.length} maxId=$maxId',
+        '[Offline] gap byChat friend=$friendId count=${msgs.length} maxId=$maxId',
       );
       return msgs.length;
     } catch (e, st) {
-      log.w('[Offline] unread byChat friend=$friendId failed: $e\n$st');
+      log.w('[Offline] gap byChat friend=$friendId failed: $e\n$st');
       return 0;
     }
   }
+
+  /// 仅拉取对方→我 的补洞批次（含已读）。发消息/进会话前可调用，不要求有未读角标。
+  Future<int> fillPrivateInboundGaps(int friendId) =>
+      _pullUnreadPrivateByChat(friendId);
 
   /// 全量离线降级：私聊 + 群聊 + 系统。
   Future<void> _pullFullOfflineMessages() async {
@@ -195,12 +200,14 @@ class OfflineSync {
     final localCount =
         await db.messageDao.countMessages(chatType, targetId);
 
-    if (!force && chat.messagesLoaded && localCount > 0 && chat.unreadCount <= 0) {
-      if (chatType == ChatType.private) {
-        // 角标已清仍可能有中间空洞，只补未读后返回。
-        await _pullUnreadPrivateByChat(targetId);
-        await ref.read(messageDispatcherProvider).flushBufferedMessages();
-      }
+    // 群聊/系统：本地已加载且无角标时可跳过，避免重复全量。
+    // 私聊绝不短路：角标为 0 + 已 messagesLoaded 仍可能缺中间/已读空洞，
+    // 必须走 gap 补拉 + id>minId 增量。
+    if (!force &&
+        chatType != ChatType.private &&
+        chat.messagesLoaded &&
+        localCount > 0 &&
+        chat.unreadCount <= 0) {
       log.i(
         '[Offline] chat offline skip loaded $chatType/$targetId count=$localCount',
       );

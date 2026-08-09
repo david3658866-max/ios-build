@@ -53,7 +53,7 @@ String? buildChatPreviewText(int type, String? content) {
     case MessageType.file:
       return '[文件]';
     case MessageType.recall:
-      return '[撤回消息]';
+      return '撤回了一条消息';
     case MessageType.actRtVoice:
       return '[语音通话]';
     case MessageType.actRtVideo:

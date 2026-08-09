@@ -82,9 +82,10 @@ class ConfigStore extends Notifier<ConfigState> {
   }
 }
 
-/// 是否显示音视频通话入口。对齐 uniapp chat-box enableRtcCall + webrtc.enable。
-/// iOS third-party signing build: RTC always off (no hybrid assets).
-bool enableRtcCallFromConfig(Map<String, dynamic>? systemConfig) => false;
+/// iOS 第三方签名构建：刻意关闭 RTC 入口（与主仓差异，勿从主仓覆盖回 true）。
+bool enableRtcCallFromConfig(Map<String, dynamic>? systemConfig) {
+  return false;
+}
 
 final configStoreProvider =
     NotifierProvider<ConfigStore, ConfigState>(ConfigStore.new);

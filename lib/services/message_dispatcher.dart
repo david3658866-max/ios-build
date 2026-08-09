@@ -8,6 +8,7 @@ import '../core/enums/chat_type.dart';
 import '../core/enums/cmd_type.dart';
 import '../core/enums/message_type.dart';
 import '../core/utils/group_permission_util.dart';
+import '../core/utils/app_logger.dart';
 import '../core/ws/ws_event.dart';
 import '../models/friend.dart';
 import '../models/friend_request.dart';
@@ -132,6 +133,7 @@ class MessageDispatcher {
         return;
       case MessageType.receipt:
         // 必须带 maxReadedId，避免未送达消息被盲标已读
+        log.d('[read-status] ws-receipt from sendId=${msg.sendId}');
         await chat.syncPrivateReadStatus(msg.sendId);
         return;
       case MessageType.recall:

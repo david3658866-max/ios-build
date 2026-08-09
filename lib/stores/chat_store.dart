@@ -31,6 +31,7 @@ import '../core/utils/message_send_queue.dart';
 import '../core/utils/chat_media_meta_util.dart';
 import '../core/utils/chat_media_util.dart';
 import '../services/upload_service.dart';
+import '../services/offline_sync.dart';
 
 /// 会话 / 消息状态。对应原 Pinia chatStore（drift 单一数据源替代冷热分区）。
 class ChatStore {
@@ -346,7 +347,10 @@ class ChatStore {
         maxId: maxId,
       );
 
-  /// 进入会话：清未读 + 同步已读水位 + 标记已读（HTTP）。
+  /// 进入会话（补洞完成后）：清未读 + 同步已读水位 + 标记已读（HTTP）。
+  ///
+  /// 调用方须先 `OfflineSync.pullChatOffline` / `fillPrivateInboundGaps`，再调本方法，
+  /// 避免盲 PUT 把本地未拿到的正文标成 READED，后续补不回。
   ///
   /// 必须**无条件** PUT readed：补洞路径 `insertPrivate(incrementUnread:false)`
   /// 会先把本地角标清掉再入库，若仍要求 hadUnread 才上报，客户已可见可回，
@@ -356,8 +360,10 @@ class ChatStore {
     await syncPrivateReadStatus(friendId);
     try {
       await ref.read(messageApiProvider).readedPrivate(friendId);
-    } catch (_) {
+      log.d('[read-status] putReaded ok friendId=$friendId');
+    } catch (e) {
       // 离线时忽略
+      log.d('[read-status] putReaded fail friendId=$friendId err=$e');
     }
   }
 
@@ -365,10 +371,13 @@ class ChatStore {
   Future<void> syncPrivateReadStatus(int friendId) async {
     try {
       final maxId = await ref.read(messageApiProvider).maxReadedId(friendId);
+      log.d('[read-status] maxReadedId friendId=$friendId maxId=$maxId');
       if (maxId > 0) {
         await readedPrivate(friendId: friendId, maxId: maxId);
       }
-    } catch (_) {}
+    } catch (e) {
+      log.d('[read-status] maxReadedId fail friendId=$friendId err=$e');
+    }
   }
 
   /// 进入群聊：清未读 + HTTP 已读。
@@ -793,6 +802,16 @@ class ChatStore {
   }
 
   /// 发送私聊文字。成功返回 null，失败返回可读错误信息。
+  /// 私聊发送成功后：先补对方→我空洞（含已读），再 PUT 已读。
+  Future<void> _afterPrivateSendSuccess(int friendId) async {
+    try {
+      await ref.read(offlineSyncProvider).fillPrivateInboundGaps(friendId);
+    } catch (_) {}
+    try {
+      await ref.read(messageApiProvider).readedPrivate(friendId);
+    } catch (_) {}
+  }
+
   Future<String?> sendPrivateText({
     required int friendId,
     required String content,
@@ -843,10 +862,7 @@ class ChatStore {
           quoteMessage: sent.quoteMessage,
         );
         await _db.chatDao.bumpLastMsgId(ChatType.private, friendId, sent.id);
-        // 服务端 send 已顺带已读；这里再 PUT 一次，兼容旧 jar，并清本地角标。
-        try {
-          await ref.read(messageApiProvider).readedPrivate(friendId);
-        } catch (_) {}
+        await _afterPrivateSendSuccess(friendId);
         log.i('[Chat] sendPrivate ok id=${sent.id} status=${sent.status}');
         return null;
       } catch (e, st) {
@@ -931,6 +947,7 @@ class ChatStore {
         content: sent.content ?? contentJson,
       );
       await _db.chatDao.bumpLastMsgId(ChatType.private, friendId, sent.id);
+      await _afterPrivateSendSuccess(friendId);
       log.i('[Chat] sendPrivateImage ok id=${sent.id} status=${sent.status}');
       return null;
     } catch (e, st) {
@@ -1010,6 +1027,7 @@ class ChatStore {
         content: sent.content ?? contentJson,
       );
       await _db.chatDao.bumpLastMsgId(ChatType.private, friendId, sent.id);
+      await _afterPrivateSendSuccess(friendId);
       return null;
     } catch (e, st) {
       final api = asApiException(e);
@@ -1148,6 +1166,7 @@ class ChatStore {
         content: sent.content ?? contentJson,
       );
       await _db.chatDao.bumpLastMsgId(ChatType.private, friendId, sent.id);
+      await _afterPrivateSendSuccess(friendId);
       return null;
     } catch (e, st) {
       final api = asApiException(e);
@@ -1275,6 +1294,7 @@ class ChatStore {
         content: sent.content ?? contentJson,
       );
       await _db.chatDao.bumpLastMsgId(ChatType.private, friendId, sent.id);
+      await _afterPrivateSendSuccess(friendId);
       return null;
     } catch (e, st) {
       final api = asApiException(e);
@@ -1519,8 +1539,27 @@ class ChatStore {
   }
 
   Future<void> insertPrivate(PrivateMessage msg, {bool incrementUnread = true}) async {
+    // RECALL 协议：content 是被撤回消息 id，绝不能当正文入库（会显示成「84125」）。
+    if (msg.type == MessageType.recall) {
+      await recallPrivate(msg);
+      return;
+    }
     final selfSend = msg.sendId == _selfId;
     final friendId = selfSend ? msg.recvId : msg.sendId;
+    // 历史拉取的已撤回原消息：服务端 status=2 但 content 仍是原文，入库前改成 tip。
+    if (msg.status == MessageStatus.recall) {
+      final tip = selfSend ? '你撤回了一条消息' : '对方撤回了一条消息';
+      msg = PrivateMessage(
+        id: msg.id,
+        tmpId: msg.tmpId,
+        sendId: msg.sendId,
+        recvId: msg.recvId,
+        content: tip,
+        type: MessageType.tipText,
+        status: MessageStatus.recall,
+        sendTime: msg.sendTime,
+      );
+    }
     final meta = _privateMeta(friendId);
     await openChat(
       type: ChatType.private,
@@ -1548,7 +1587,28 @@ class ChatStore {
   }
 
   Future<void> insertGroup(GroupMessage msg, {bool incrementUnread = true}) async {
+    // 同私聊：type=RECALL 的 content 是消息 id，须走撤回逻辑。
+    if (msg.type == MessageType.recall) {
+      await recallGroup(msg);
+      return;
+    }
     final selfSend = msg.sendId == _selfId;
+    if (msg.status == MessageStatus.recall) {
+      final tip = selfSend
+          ? '你撤回了一条消息'
+          : '${msg.sendNickName ?? '成员'}撤回了一条消息';
+      msg = GroupMessage(
+        id: msg.id,
+        tmpId: msg.tmpId,
+        groupId: msg.groupId,
+        sendId: msg.sendId,
+        sendNickName: msg.sendNickName,
+        content: tip,
+        type: MessageType.tipText,
+        status: MessageStatus.recall,
+        sendTime: msg.sendTime,
+      );
+    }
     final meta = _groupMeta(msg.groupId);
     await openChat(
       type: ChatType.group,
@@ -1667,6 +1727,8 @@ class ChatStore {
 
   String? _preview(int type, String? content) {
     if (content == null) return null;
+    // RECALL 的 content 是被撤回消息 id，统一成占位预览（正常应走 recall* 写 tip）。
+    if (type == MessageType.recall) return '撤回了一条消息';
     if (type == MessageType.text || type == MessageType.tipText) {
       return StringUtil.ellipsis(content, 50);
     }
