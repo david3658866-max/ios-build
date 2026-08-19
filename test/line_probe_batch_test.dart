@@ -249,26 +249,28 @@ void main() {
     expect(results.where((r) => r.outcome.ok).length, 1);
   });
 
-  test('orderLinesForProbe: preferred unknown before other unknown', () {
+  test('orderLinesForProbe: active tier unknown before tier4 unknown', () {
     expect(kPreferredBuiltinLineIds, isNotEmpty);
-    final preferredId = kPreferredBuiltinLineIds.first;
+    final activeId = kPreferredBuiltinLineIds.first;
     final lines = [
-      _line('fallbackA'),
-      _line(preferredId),
-      _line('fallbackB'),
+      _line('line99'),
+      _line(activeId),
+      _line('line100'),
     ];
     final ids = orderLinesForProbe(lines, const {}, Random(1))
         .map((e) => e.id)
         .toList();
-    expect(ids.first, preferredId);
-    expect(ids.skip(1).toSet(), {'fallbackA', 'fallbackB'});
+    expect(ids.first, activeId);
+    expect(ids.skip(1).toSet(), {'line99', 'line100'});
   });
 
-  test('preferred builtin pool matches enabled seed count', () {
-    expect(kPreferredBuiltinLineIds.length, 35);
-    expect(isPreferredBuiltinLine('line448'), isTrue);
-    expect(isPreferredBuiltinLine('line119'), isTrue);
-    expect(isPreferredBuiltinLine('line45'), isFalse);
+  test('active tier pool is line1-line6', () {
+    expect(kPreferredBuiltinLineIds.length, 6);
+    expect(isActiveTierLine('line1'), isTrue);
+    expect(isActiveTierLine('line6'), isTrue);
+    expect(isActiveTierLine('line7'), isFalse);
+    expect(linePriorityTier('line7'), 4);
+    expect(normalizeLegacyLineId('line448'), 'line1');
   });
 
   test('auth two-phase: preferred ok skips fallback probes', () async {
@@ -296,30 +298,29 @@ void main() {
     expect(results.single.outcome.ok, isTrue);
   });
 
-  test('auth two-phase: preferred all fail expands to fallbacks', () async {
-    final preferredId = kPreferredBuiltinLineIds.first;
+  test('auth tiered: tier1 all fail expands to tier4 fallbacks', () async {
     final lines = [
-      _line(preferredId),
-      _line('fallback1'),
-      _line('fallback2'),
+      _line('line1'),
+      _line('line7'),
+      _line('line8'),
     ];
     final hit = <String>[];
-    final results = await runAuthTwoPhaseBatchedProbe(
+    final results = await runAuthTieredBatchedProbe(
       lines: lines,
       priorHealth: const {},
       random: Random(2),
       probe: (line) async {
         hit.add(line.id);
-        if (line.id == 'fallback2') {
+        if (line.id == 'line8') {
           return const LineProbeOutcome(latencyMs: 30, httpStatus: 200);
         }
         return const LineProbeOutcome(errorCategory: 'dns');
       },
     );
-    expect(hit.first, preferredId);
-    expect(hit, contains('fallback1'));
-    expect(hit, contains('fallback2'));
-    expect(results.where((r) => r.outcome.ok).single.line.id, 'fallback2');
+    expect(hit.first, 'line1');
+    expect(hit, contains('line7'));
+    expect(hit, contains('line8'));
+    expect(results.where((r) => r.outcome.ok).single.line.id, 'line8');
   });
 
   test('shouldReuseAuthWarmup only when fresh success with healthy lines', () {
@@ -363,33 +364,29 @@ void main() {
     expect(LineSwitchUtil.authWarmupSplashWait.inMilliseconds, 2500);
   });
 
-  test('auth two-phase: preferred phase respects maxBatches cap', () async {
-    final preferredIds = kPreferredBuiltinLineIds.take(30).toList();
+  test('auth tiered: tier1 capped before expanding to tier2', () async {
     final lines = [
-      ...preferredIds.map(_line),
+      _line('line1'),
+      _line('line2'),
       _line('fallbackOk'),
     ];
     final hit = <String>[];
-    final results = await runAuthTwoPhaseBatchedProbe(
+    final results = await runAuthTieredBatchedProbe(
       lines: lines,
       priorHealth: const {},
       random: Random(4),
-      isPreferred: preferredIds.contains,
       probe: (line) async {
         hit.add(line.id);
-        if (line.id == 'fallbackOk') {
+        if (line.id == 'line2') {
           return const LineProbeOutcome(latencyMs: 25, httpStatus: 200);
         }
         return const LineProbeOutcome(errorCategory: 'dns');
       },
     );
-    final preferredHits = hit.where(preferredIds.contains).length;
-    final maxPreferredProbes = LineManager.authBatchProbeSize *
-        LineManager.authPreferredMaxBatches;
-    expect(preferredHits, maxPreferredProbes);
-    expect(preferredHits < preferredIds.length, isTrue);
-    expect(hit, contains('fallbackOk'));
-    expect(results.where((r) => r.outcome.ok).single.line.id, 'fallbackOk');
+    expect(hit, contains('line1'));
+    expect(hit, contains('line2'));
+    expect(hit, isNot(contains('fallbackOk')));
+    expect(results.where((r) => r.outcome.ok).single.line.id, 'line2');
   });
 
   test('linesForSwitcherPanel caps huge builtin list to preferred/current/ok', () {

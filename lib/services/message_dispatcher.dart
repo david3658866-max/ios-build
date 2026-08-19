@@ -151,11 +151,17 @@ class MessageDispatcher {
       case MessageType.friendReqRecall:
         final id = _parseRequestId(map['content']);
         if (id != null) friends.removeRequest(id);
+        if (msg.type == MessageType.friendReqApprove) {
+          // 同意通知到达时再纠偏一次（离线补拉场景）
+          friends.onBecameFriends(friendId);
+        }
         return;
       case MessageType.friendNew:
         final friendJson = _parseJsonContent(map['content']);
         if (friendJson != null) {
           friends.addFriend(Friend.fromJson(friendJson));
+        } else {
+          friends.onBecameFriends(friendId);
         }
         // 邀请码自动加好友等：与好友申请一致，立即提示音
         _maybePlayAudioTip();
@@ -204,6 +210,9 @@ class MessageDispatcher {
 
     if (_shouldInsert(msg.type)) {
       await chat.insertPrivate(msg);
+      if (MessageType.isTip(msg.type) && _isBecomeFriendTip(map['content'])) {
+        friends.onBecameFriends(friendId);
+      }
       final friend = friends.byId(friendId);
       _maybePlayTipForMessage(
         selfSend: msg.sendId == selfId,
@@ -391,6 +400,11 @@ class MessageDispatcher {
     if (id is int) return id;
     if (id is String) return int.tryParse(id);
     return null;
+  }
+
+  bool _isBecomeFriendTip(dynamic content) {
+    final text = content?.toString() ?? '';
+    return text.contains('成为好友') || text.contains('已成为好友');
   }
 
   bool _parseBool(dynamic content) {

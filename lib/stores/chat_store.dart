@@ -1539,6 +1539,10 @@ class ChatStore {
   }
 
   Future<void> insertPrivate(PrivateMessage msg, {bool incrementUnread = true}) async {
+    // 好友控制消息不应进聊天气泡（离线补拉/历史拉取兜底）
+    if (MessageType.isFriendAction(msg.type)) {
+      return;
+    }
     // RECALL 协议：content 是被撤回消息 id，绝不能当正文入库（会显示成「84125」）。
     if (msg.type == MessageType.recall) {
       await recallPrivate(msg);

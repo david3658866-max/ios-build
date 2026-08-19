@@ -112,14 +112,15 @@ class LineRepository {
 
   LineConfig byId(String? id) {
     if (id == null) return defaultLine;
+    final normalized = normalizeLegacyLineId(id);
     // Release 包不应把未知 id 映射到本地线；line_local 仅 debug 可见。
-    if (id == "line_local" && !kDebugMode) return _production.first;
+    if (normalized == "line_local" && !kDebugMode) return _production.first;
     for (final line in visibleLines) {
-      if (line.id == id) return line;
+      if (line.id == normalized) return line;
     }
     // failover 可能落到未下发的内置种子。
     for (final seed in kBuiltinProductionLines) {
-      if (seed.id == id) return seed;
+      if (seed.id == normalized) return seed;
     }
     return defaultLine;
   }

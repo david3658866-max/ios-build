@@ -55,8 +55,19 @@ const Duration kProbeHealthyMaxAge = Duration(minutes: 30);
 /// 近期失败冷却：冷却期内排到最后；过期后当未知再给机会。
 const Duration kProbeFailCooldown = Duration(minutes: 12);
 
-/// 按健康分档排序，同档内优先池在前，再按域名族打散：
-/// 通+优先 > 通+其它 > 未知+优先 > 未知+其它 > 失败+优先 > 失败+其它。
+int _probeHealthRank(ProbeHealthTier tier) {
+  switch (tier) {
+    case ProbeHealthTier.healthy:
+      return 0;
+    case ProbeHealthTier.unknown:
+      return 1;
+    case ProbeHealthTier.failed:
+      return 2;
+  }
+}
+
+/// 按健康分档 + tier 排序，同档同 tier 内按域名族打散：
+/// 通+tier1 > 通+tier2 > … > 失败+tier4。
 ///
 /// [priorHealth] 带时间衰减：过期通线降为未知，冷却中失败置底。
 List<LineConfig> orderLinesForProbe(
@@ -66,39 +77,40 @@ List<LineConfig> orderLinesForProbe(
   DateTime? now,
   Duration healthyMaxAge = kProbeHealthyMaxAge,
   Duration failCooldown = kProbeFailCooldown,
+  int maxTier = 4,
 }) {
   final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
-  final healthyPreferred = <LineConfig>[];
-  final healthyOther = <LineConfig>[];
-  final unknownPreferred = <LineConfig>[];
-  final unknownOther = <LineConfig>[];
-  final failedPreferred = <LineConfig>[];
-  final failedOther = <LineConfig>[];
-  for (final line in lines) {
-    final preferred = isPreferredBuiltinLine(line.id);
-    final tier = classifyProbeHealth(
+  final filtered = lines
+      .where((line) => linePriorityTier(line.id) <= maxTier)
+      .toList(growable: false);
+  if (filtered.isEmpty) return const [];
+
+  final buckets = <String, List<LineConfig>>{};
+  for (final line in filtered) {
+    final health = classifyProbeHealth(
       priorHealth[line.id],
       nowMs: nowMs,
       healthyMaxAge: healthyMaxAge,
       failCooldown: failCooldown,
     );
-    switch (tier) {
-      case ProbeHealthTier.healthy:
-        (preferred ? healthyPreferred : healthyOther).add(line);
-      case ProbeHealthTier.unknown:
-        (preferred ? unknownPreferred : unknownOther).add(line);
-      case ProbeHealthTier.failed:
-        (preferred ? failedPreferred : failedOther).add(line);
-    }
+    final key = '${_probeHealthRank(health)}_${linePriorityTier(line.id)}';
+    (buckets[key] ??= <LineConfig>[]).add(line);
   }
-  return [
-    ...diversifyByHostFamily(healthyPreferred, random),
-    ...diversifyByHostFamily(healthyOther, random),
-    ...diversifyByHostFamily(unknownPreferred, random),
-    ...diversifyByHostFamily(unknownOther, random),
-    ...diversifyByHostFamily(failedPreferred, random),
-    ...diversifyByHostFamily(failedOther, random),
-  ];
+
+  final keys = buckets.keys.toList()
+    ..sort((a, b) {
+      final pa = a.split('_');
+      final pb = b.split('_');
+      final hr = int.parse(pa[0]).compareTo(int.parse(pb[0]));
+      if (hr != 0) return hr;
+      return int.parse(pa[1]).compareTo(int.parse(pb[1]));
+    });
+
+  final out = <LineConfig>[];
+  for (final key in keys) {
+    out.addAll(diversifyByHostFamily(buckets[key]!, random));
+  }
+  return out;
 }
 
 /// 探活缓存时间衰减后的分档。
@@ -373,6 +385,7 @@ class LineManager {
     Duration timeout = batchProbeTimeout,
     int maxAttempts = batchProbeMaxAttempts,
     Duration retryDelay = batchProbeRetryDelay,
+    int maxTier = 4,
   }) {
     return runBatchedProbe(
       lines: lines ?? kLines,
@@ -382,6 +395,7 @@ class LineManager {
       maxBatches: maxBatches,
       deviceNetworkType: deviceNetworkType,
       random: random,
+      maxTier: maxTier,
       probe: (line) => probeDetailed(
         line,
         timeout: timeout,
@@ -393,8 +407,7 @@ class LineManager {
 
   /// 登录/注册页快速探活：通 1 条即停，短超时、不重试。
   ///
-  /// 先探 [kPreferredBuiltinLineIds] 优先池；全不通再扩到其余内置。
-  /// [deviceNetworkType]==none 时优先池 1 批即停且不扩兜底。
+  /// tier 1→2→3→4 瀑布探活；[deviceNetworkType]==none 时仅 tier1 一批。
   Future<List<({LineConfig line, LineProbeOutcome outcome})>>
       probeAllBatchedForAuth({
     List<LineConfig>? lines,
@@ -402,7 +415,7 @@ class LineManager {
     String? deviceNetworkType,
     Random? random,
   }) {
-    return runAuthTwoPhaseBatchedProbe(
+    return runAuthTieredBatchedProbe(
       lines: lines ?? kLines,
       priorHealth: priorHealth,
       deviceNetworkType: deviceNetworkType,
@@ -435,29 +448,38 @@ class LineManager {
   }
 }
 
-/// 登录探活两阶段：优先池有通线则不碰兜底；优先池限批不通再短扩探。
+/// 登录探活四级瀑布：tier1→2→3→4，某级有通线即停。
 ///
-/// [deviceNetworkType]==`none` 时优先池仅 1 批且不进兜底，避免无网刷满种子。
+/// [deviceNetworkType]==`none` 时仅 tier1 一批，避免无网刷满种子。
 Future<List<({LineConfig line, LineProbeOutcome outcome})>>
-    runAuthTwoPhaseBatchedProbe({
+    runAuthTieredBatchedProbe({
   required List<LineConfig> lines,
   required Future<LineProbeOutcome> Function(LineConfig line) probe,
   Map<String, LineProbeCacheEntry?> priorHealth = const {},
   String? deviceNetworkType,
   Random? random,
-  bool Function(String id) isPreferred = isPreferredBuiltinLine,
 }) async {
-  final preferred = lines.where((l) => isPreferred(l.id)).toList();
-  final others = lines.where((l) => !isPreferred(l.id)).toList();
   final offline = deviceNetworkType == 'none';
+  final allResults = <({LineConfig line, LineProbeOutcome outcome})>[];
+
   Future<List<({LineConfig line, LineProbeOutcome outcome})>> phase(
-    List<LineConfig> phaseLines, {
+    int tier, {
     required int maxBatches,
+    required int batchSize,
   }) {
+    var tierLines =
+        lines.where((l) => linePriorityTier(l.id) == tier).toList(growable: true);
+    if (tierLines.isEmpty) return Future.value(const []);
+    if (tier == 1 && tierLines.length == 1 && maxBatches > 1) {
+      tierLines = List<LineConfig>.filled(
+        maxBatches * batchSize,
+        tierLines.first,
+      );
+    }
     return runBatchedProbe(
-      lines: phaseLines,
+      lines: tierLines,
       priorHealth: priorHealth,
-      batchSize: LineManager.authBatchProbeSize,
+      batchSize: batchSize,
       stopWhenHealthy: LineManager.authBatchProbeStopWhenHealthy,
       maxBatches: maxBatches,
       deviceNetworkType: deviceNetworkType,
@@ -466,44 +488,59 @@ Future<List<({LineConfig line, LineProbeOutcome outcome})>>
     );
   }
 
-  if (preferred.isEmpty) {
-    return phase(
-      lines,
-      maxBatches: offline ? LineManager.offlineStopAfterBatches : LineManager.authFallbackMaxBatches,
+  final tierPlan = offline
+      ? const [(tier: 1, maxBatches: 1, batchSize: 1)]
+      : const [
+          (tier: 1, maxBatches: 3, batchSize: 1),
+          (tier: 2, maxBatches: 3, batchSize: 2),
+          (tier: 3, maxBatches: 2, batchSize: 3),
+          (tier: 4, maxBatches: 2, batchSize: 6),
+        ];
+
+  for (final step in tierPlan) {
+    final batch = await phase(
+      step.tier,
+      maxBatches: step.maxBatches,
+      batchSize: step.batchSize,
     );
+    allResults.addAll(batch);
+    if (batch.any((r) => r.outcome.ok)) break;
+    if (offline ||
+        LineErrorUtil.batchLooksDeviceOffline(
+          outcomesOk: batch.map((r) => r.outcome.ok),
+          errorCategories: batch.map((r) => r.outcome.errorCategory),
+          networkType: deviceNetworkType,
+        )) {
+      break;
+    }
+    if (step.tier < 4) {
+      log.i(
+        '[Line] auth tier${step.tier} failed '
+        '(probed=${batch.length}), expand tier${step.tier + 1}',
+      );
+    }
   }
-  final first = await phase(
-    preferred,
-    maxBatches: offline
-        ? LineManager.offlineStopAfterBatches
-        : LineManager.authPreferredMaxBatches,
-  );
-  if (first.any((r) => r.outcome.ok) || others.isEmpty) {
-    return first;
-  }
-  if (offline ||
-      LineErrorUtil.batchLooksDeviceOffline(
-        outcomesOk: first.map((r) => r.outcome.ok),
-        errorCategories: first.map((r) => r.outcome.errorCategory),
-        networkType: deviceNetworkType,
-      )) {
-    log.i(
-      '[Line] auth stop after preferred (offline/no expand) '
-      'probed=${first.length}',
-    );
-    return first;
-  }
-  log.i(
-    '[Line] auth preferred capped/failed '
-    '(probed=${first.length}/${preferred.length}), '
-    'expand to ${others.length} fallbacks',
-  );
-  final second = await phase(
-    others,
-    maxBatches: LineManager.authFallbackMaxBatches,
-  );
-  return [...first, ...second];
+
+  return allResults;
 }
+
+/// @deprecated 使用 [runAuthTieredBatchedProbe]。
+Future<List<({LineConfig line, LineProbeOutcome outcome})>>
+    runAuthTwoPhaseBatchedProbe({
+  required List<LineConfig> lines,
+  required Future<LineProbeOutcome> Function(LineConfig line) probe,
+  Map<String, LineProbeCacheEntry?> priorHealth = const {},
+  String? deviceNetworkType,
+  Random? random,
+  bool Function(String id) isPreferred = isPreferredBuiltinLine,
+}) =>
+    runAuthTieredBatchedProbe(
+      lines: lines,
+      probe: probe,
+      priorHealth: priorHealth,
+      deviceNetworkType: deviceNetworkType,
+      random: random,
+    );
 
 /// 可单测的分批探活核心（与网络解耦）。
 Future<List<({LineConfig line, LineProbeOutcome outcome})>> runBatchedProbe({
@@ -516,6 +553,7 @@ Future<List<({LineConfig line, LineProbeOutcome outcome})>> runBatchedProbe({
   int offlineStopAfterBatches = LineManager.offlineStopAfterBatches,
   String? deviceNetworkType,
   Random? random,
+  int maxTier = 4,
 }) async {
   if (lines.isEmpty) return const [];
   final size = batchSize < 1 ? 1 : batchSize;
@@ -527,6 +565,7 @@ Future<List<({LineConfig line, LineProbeOutcome outcome})>> runBatchedProbe({
     lines,
     priorHealth,
     random ?? Random(),
+    maxTier: maxTier,
   );
   final results = <({LineConfig line, LineProbeOutcome outcome})>[];
   var healthyCount = 0;

@@ -22,8 +22,8 @@ void main() {
       repo.productionLines.map((e) => e.toJson()).toList(),
     );
     expect(
-      encoded.contains('helix') ||
-          encoded.contains('orion') ||
+      encoded.contains('jjk5') ||
+          encoded.contains('bobobo') ||
           encoded.contains('kivola'),
       isTrue,
     );

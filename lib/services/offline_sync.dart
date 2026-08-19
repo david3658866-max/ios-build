@@ -6,6 +6,7 @@ import '../api/api_providers.dart';
 import '../core/di/app_providers.dart';
 import '../core/enums/chat_type.dart';
 import '../core/enums/cmd_type.dart';
+import '../core/enums/message_type.dart';
 import '../core/http/api_result.dart';
 import '../core/storage/sync_cursor_keys.dart';
 import '../core/utils/app_logger.dart';
@@ -107,8 +108,22 @@ class OfflineSync {
       // 补洞入库不得再 incrementUnread：未读角标由 sessionSummary/进会话逻辑管。
       // 服务端现含 READED，用于修复「盲标已读后本地永久缺正文」。
       final chatStore = ref.read(chatStoreProvider);
+      final dispatcher = ref.read(messageDispatcherProvider);
       for (final m in msgs) {
+        if (MessageType.isFriendAction(m.type)) {
+          // 控制消息走 dispatcher，避免当聊天气泡入库
+          await dispatcher.dispatch(CmdType.privateMessage, m.toJson());
+          continue;
+        }
         await chatStore.insertPrivate(m, incrementUnread: false);
+        if (MessageType.isTip(m.type)) {
+          final text = m.content ?? '';
+          if (text.contains('成为好友') || text.contains('已成为好友')) {
+            final selfId = ref.read(userStoreProvider)?.id ?? 0;
+            final peerId = m.sendId == selfId ? m.recvId : m.sendId;
+            ref.read(friendStoreProvider.notifier).onBecameFriends(peerId);
+          }
+        }
       }
       final db = ref.read(appDatabaseProvider);
       final maxId =

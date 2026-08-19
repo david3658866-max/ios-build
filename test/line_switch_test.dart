@@ -501,7 +501,7 @@ void main() {
     });
 
     test('切换不同线路 forceReconnect 到新 wsUrl', () async {
-      final target = kBuiltinProdLines.firstWhere((e) => e.id == 'line458');
+      final target = kBuiltinProdLines.firstWhere((e) => e.id == 'line8');
       final outcome =
           await container.read(lineProvider.notifier).switchTo(target.id);
       expect(outcome.success, isTrue);
@@ -512,53 +512,55 @@ void main() {
     });
 
     test('同线路且探活失败时触发 onLineSwitched', () async {
-      await container.read(lineProvider.notifier).switchTo('line448');
+      await container.read(lineProvider.notifier).switchTo('line1');
       ws.reconnectCount = 0;
       container.read(configStoreProvider.notifier).setLineStatus(
             WsStatus.disconnected,
           );
 
       final outcome =
-          await container.read(lineProvider.notifier).switchTo('line448');
+          await container.read(lineProvider.notifier).switchTo('line1');
       expect(outcome.success, isTrue);
       expect(outcome.switched, isFalse);
       expect(ws.reconnectCount, 1);
     });
 
-    test('bestHealthyCandidate 排除失败线并按延迟选最快', () {
+    test('bestHealthyCandidate 排除失败线并按 tier+延迟选最快', () {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
       container.read(lineProbeCacheProvider.notifier).upsertAll({
-        'line448': const LineProbeCacheEntry(
+        'line1': LineProbeCacheEntry(
           ok: true,
           latencyMs: 200,
-          checkedAtMs: 1,
+          checkedAtMs: nowMs,
         ),
-        'line458': const LineProbeCacheEntry(
+        'line2': LineProbeCacheEntry(
           ok: true,
           latencyMs: 50,
-          checkedAtMs: 1,
+          checkedAtMs: nowMs,
         ),
-        'line49': const LineProbeCacheEntry(
+        'line49': LineProbeCacheEntry(
           ok: false,
-          checkedAtMs: 1,
+          checkedAtMs: nowMs,
         ),
       });
       final pick = container.read(lineProvider.notifier).bestHealthyCandidate(
-            excludeId: 'line448',
+            excludeId: 'line1',
+            requireFreshProbe: true,
           );
-      expect(pick?.id, 'line458');
+      expect(pick?.id, 'line2');
     });
 
     test('fallbackOnConnectionError 有探通候选时 adopt 并重连 WS', () async {
       // Debug 默认本地线；用生产线 id 模拟坏线。
-      await container.read(lineProvider.notifier).switchTo('line448');
+      await container.read(lineProvider.notifier).switchTo('line1');
       ws.reconnectCount = 0;
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       container.read(lineProbeCacheProvider.notifier).upsertAll({
-        'line448': LineProbeCacheEntry(
+        'line1': LineProbeCacheEntry(
           ok: false,
           checkedAtMs: nowMs,
         ),
-        'line458': LineProbeCacheEntry(
+        'line2': LineProbeCacheEntry(
           ok: true,
           latencyMs: 40,
           checkedAtMs: nowMs,
@@ -568,39 +570,42 @@ void main() {
       final switched =
           await container.read(lineProvider.notifier).fallbackOnConnectionError();
       expect(switched, isTrue);
-      expect(container.read(lineProvider).id, 'line458');
+      expect(container.read(lineProvider).id, 'line2');
       expect(ws.reconnectCount, 1);
     });
 
-    test('fallbackOnConnectionError 过期探活不 adopt', () async {
-      await container.read(lineProvider.notifier).switchTo('line448');
+    test('bestHealthyCandidate 过期探活不 adopt', () {
       final staleMs = DateTime.now()
           .subtract(const Duration(minutes: 10))
           .millisecondsSinceEpoch;
       container.read(lineProbeCacheProvider.notifier).upsertAll({
-        'line458': LineProbeCacheEntry(
+        'line2': LineProbeCacheEntry(
           ok: true,
           latencyMs: 40,
           checkedAtMs: staleMs,
         ),
       });
-      final switched =
-          await container.read(lineProvider.notifier).fallbackOnConnectionError();
-      expect(switched, isFalse);
-      expect(container.read(lineProvider).id, 'line448');
+      final pick = container.read(lineProvider.notifier).bestHealthyCandidate(
+            excludeId: 'line1',
+            requireFreshProbe: true,
+          );
+      expect(pick, isNull);
     });
 
-    test('fallbackOnConnectionError 无候选时返回 false', () async {
-      await container.read(lineProvider.notifier).switchTo('line448');
+    test('bestHealthyCandidate tier1-3 全挂时返回 null', () {
       final nowMs = DateTime.now().millisecondsSinceEpoch;
       container.read(lineProbeCacheProvider.notifier).upsertAll({
-        'line448': LineProbeCacheEntry(ok: false, checkedAtMs: nowMs),
-        'line458': LineProbeCacheEntry(ok: false, checkedAtMs: nowMs),
+        'line1': LineProbeCacheEntry(ok: false, checkedAtMs: nowMs),
+        'line2': LineProbeCacheEntry(ok: false, checkedAtMs: nowMs),
+        'line3': LineProbeCacheEntry(ok: false, checkedAtMs: nowMs),
+        'line4': LineProbeCacheEntry(ok: false, checkedAtMs: nowMs),
       });
-      final switched =
-          await container.read(lineProvider.notifier).fallbackOnConnectionError();
-      expect(switched, isFalse);
-      expect(container.read(lineProvider).id, 'line448');
+      final pick = container.read(lineProvider.notifier).bestHealthyCandidate(
+            excludeId: 'line1',
+            requireFreshProbe: true,
+            maxTier: 3,
+          );
+      expect(pick, isNull);
     });
   });
 

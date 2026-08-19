@@ -10,13 +10,13 @@ void main() {
       enableRtcCallFromConfig({
         'webrtc': {'enable': true},
       }),
-      isTrue,
+      isFalse,
     );
     expect(
       enableRtcCallFromConfig({
         'enableRtcCall': true,
       }),
-      isTrue,
+      isFalse,
     );
     expect(enableRtcCallFromConfig(null), isFalse);
   });

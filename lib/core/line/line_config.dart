@@ -32,7 +32,9 @@ class LineConfig {
 
   factory LineConfig.fromJson(Map<String, dynamic> json) {
     return LineConfig(
-      id: (json['id'] ?? json['lineKey'] ?? '').toString(),
+      id: normalizeLegacyLineId(
+        (json['id'] ?? json['lineKey'] ?? '').toString(),
+      ),
       name: (json['name'] ?? '').toString(),
       label: (json['label'] ?? '').toString(),
       host: (json['host'] ?? '').toString(),
@@ -46,317 +48,157 @@ class LineConfig {
 const String kLineStorageKey = 'app_line_id';
 
 const kAppEnv = String.fromEnvironment('APP_ENV', defaultValue: 'prod');
-/// Bump when package builtin seeds change so cold clients re-pull /line/config.
-const kLineConfigVersion = '2026-08-04-prod-35p';
 
-/// Prod preferred pool: all 35 builtins (4 new RU x5 + 3 old roots x5).
-const Set<String> kPreferredBuiltinLineIds = {
-  'line448',
-  'line458',
-  'line468',
-  'line478',
-  'line449',
-  'line459',
-  'line469',
-  'line479',
-  'line450',
-  'line460',
-  'line470',
-  'line480',
-  'line451',
-  'line461',
-  'line471',
-  'line481',
-  'line452',
-  'line462',
-  'line472',
-  'line482',
-  'line433',
-  'line386',
-  'line390',
-  'line427',
-  'line118',
-  'line59',
-  'line391',
-  'line52',
-  'line56',
-  'line388',
-  'line55',
-  'line65',
-  'line439',
-  'line109',
-  'line119',
+/// Bump when package builtin seeds change so cold clients re-pull /line/config.
+const kLineConfigVersion = '2026-08-19-prod-tiered';
+
+/// 1 级主线路。
+const Set<String> kTier1LineIds = {'line1'};
+
+/// 2 级固定备用（xtwg + okup）。
+const Set<String> kTier2LineIds = {'line2', 'line3'};
+
+/// 3 级备用。
+const Set<String> kTier3LineIds = {'line4', 'line5', 'line6'};
+
+/// 旧 line_key → 新 line1~line37（发版前客户端本地缓存兼容）。
+const Map<String, String> kLegacyLineIdMap = {
+  'line448': 'line1',
+  'line457': 'line2',
+  'line477': 'line3',
+  'line390': 'line4',
+  'line439': 'line5',
+  'line479': 'line6',
+  'line449': 'line7',
+  'line458': 'line8',
+  'line468': 'line9',
+  'line478': 'line10',
+  'line450': 'line11',
+  'line459': 'line12',
+  'line469': 'line13',
+  'line480': 'line14',
+  'line451': 'line15',
+  'line460': 'line16',
+  'line470': 'line17',
+  'line481': 'line18',
+  'line452': 'line19',
+  'line462': 'line20',
+  'line472': 'line21',
+  'line482': 'line22',
+  'line433': 'line23',
+  'line386': 'line24',
+  'line427': 'line25',
+  'line118': 'line26',
+  'line59': 'line27',
+  'line391': 'line28',
+  'line52': 'line29',
+  'line56': 'line30',
+  'line388': 'line31',
+  'line55': 'line32',
+  'line65': 'line33',
+  'line109': 'line34',
+  'line119': 'line35',
+  'line461': 'line36',
+  'line471': 'line37',
 };
 
-bool isPreferredBuiltinLine(String id) =>
-    kPreferredBuiltinLineIds.contains(id);
+String normalizeLegacyLineId(String id) {
+  if (id.isEmpty) return id;
+  return kLegacyLineIdMap[id] ?? id;
+}
+
+/// 线路优先级：1 最高，4 为兜底（含远程-only）。
+int linePriorityTier(String id) {
+  final normalized = normalizeLegacyLineId(id);
+  if (kTier1LineIds.contains(normalized)) return 1;
+  if (kTier2LineIds.contains(normalized)) return 2;
+  if (kTier3LineIds.contains(normalized)) return 3;
+  return 4;
+}
+
+/// 1~3 级主动池；4 级仅兜底。
+bool isActiveTierLine(String id) => linePriorityTier(id) <= 3;
+
+/// 兼容旧 preferred 语义：主动池 = tier 1~3。
+bool isPreferredBuiltinLine(String id) => isActiveTierLine(id);
+
+/// @deprecated 使用 [isActiveTierLine]；保留供旧测试引用。
+const Set<String> kPreferredBuiltinLineIds = {
+  'line1',
+  'line2',
+  'line3',
+  'line4',
+  'line5',
+  'line6',
+};
 
 const _prodH5Scan = 'https://kavun.bgznp.com';
+const _prodScanUrl = 'https://zenty.scnjrm.com';
 
 LineConfig _prodBuiltin({
   required String id,
-  required String name,
-  required String label,
   required String host,
   String? scanUrl,
 }) =>
     LineConfig(
       id: id,
-      name: name,
-      label: label,
+      name: id,
+      label: host,
       host: host,
       baseUrl: 'https://$host/api',
       wsUrl: 'wss://$host/im',
       scanUrl: scanUrl ?? _prodH5Scan,
     );
 
-/// Cold-start seeds: 35 lines (4 new RU + 3 old roots, each x5); all in preferred pool. Remote /line/config still wins.
+/// 冷启动种子：tier 1→4 共 37 条；远程 /line/config 仍覆盖启用表。
 final List<LineConfig> kBuiltinProdLines = [
-  _prodBuiltin(
-    id: 'line448',
-    name: '线路448',
-    label: 'jjk5.bobobo.site',
-    host: 'jjk5.bobobo.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line458',
-    name: '线路458',
-    label: 'ob5e.wansuxinxi.site',
-    host: 'ob5e.wansuxinxi.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line468',
-    name: '线路468',
-    label: 'zhkh.panjimaoxian.site',
-    host: 'zhkh.panjimaoxian.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line478',
-    name: '线路478',
-    label: 'v5rh.cqtsdx.top',
-    host: 'v5rh.cqtsdx.top',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line449',
-    name: '线路449',
-    label: 'xjhk.bobobo.site',
-    host: 'xjhk.bobobo.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line459',
-    name: '线路459',
-    label: 'mp68.wansuxinxi.site',
-    host: 'mp68.wansuxinxi.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line469',
-    name: '线路469',
-    label: 'aki8.panjimaoxian.site',
-    host: 'aki8.panjimaoxian.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line479',
-    name: '线路479',
-    label: 'a1sv.cqtsdx.top',
-    host: 'a1sv.cqtsdx.top',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line450',
-    name: '线路450',
-    label: 'mieb.bobobo.site',
-    host: 'mieb.bobobo.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line460',
-    name: '线路460',
-    label: 'jivy.wansuxinxi.site',
-    host: 'jivy.wansuxinxi.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line470',
-    name: '线路470',
-    label: 'kv51.panjimaoxian.site',
-    host: 'kv51.panjimaoxian.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line480',
-    name: '线路480',
-    label: 'u42o.cqtsdx.top',
-    host: 'u42o.cqtsdx.top',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line451',
-    name: '线路451',
-    label: 'jbzx.bobobo.site',
-    host: 'jbzx.bobobo.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line461',
-    name: '线路461',
-    label: 'qcz0.wansuxinxi.site',
-    host: 'qcz0.wansuxinxi.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line471',
-    name: '线路471',
-    label: 'znqw.panjimaoxian.site',
-    host: 'znqw.panjimaoxian.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line481',
-    name: '线路481',
-    label: 'jpgx.cqtsdx.top',
-    host: 'jpgx.cqtsdx.top',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line452',
-    name: '线路452',
-    label: 'rlnu.bobobo.site',
-    host: 'rlnu.bobobo.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line462',
-    name: '线路462',
-    label: 'z2ga.wansuxinxi.site',
-    host: 'z2ga.wansuxinxi.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line472',
-    name: '线路472',
-    label: 'rqoo.panjimaoxian.site',
-    host: 'rqoo.panjimaoxian.site',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line482',
-    name: '线路482',
-    label: 'klal.cqtsdx.top',
-    host: 'klal.cqtsdx.top',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line433',
-    name: '线路433',
-    label: 'canyon.bgznp.com',
-    host: 'canyon.bgznp.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line386',
-    name: '线路386',
-    label: 'mint.scnjrm.com',
-    host: 'mint.scnjrm.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line390',
-    name: '线路390',
-    label: 'nimbus.dvdda.com',
-    host: 'nimbus.dvdda.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line427',
-    name: '线路427',
-    label: 'anvil.bgznp.com',
-    host: 'anvil.bgznp.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line118',
-    name: '线路118',
-    label: 'sage.scnjrm.com',
-    host: 'sage.scnjrm.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line59',
-    name: '线路59',
-    label: 'nova.dvdda.com',
-    host: 'nova.dvdda.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line391',
-    name: '线路391',
-    label: 'onyx.bgznp.com',
-    host: 'onyx.bgznp.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line52',
-    name: '线路52',
-    label: 'quartz.scnjrm.com',
-    host: 'quartz.scnjrm.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line56',
-    name: '线路56',
-    label: 'prism.dvdda.com',
-    host: 'prism.dvdda.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line388',
-    name: '线路388',
-    label: 'nimbus.bgznp.com',
-    host: 'nimbus.bgznp.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line55',
-    name: '线路55',
-    label: 'prism.scnjrm.com',
-    host: 'prism.scnjrm.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line65',
-    name: '线路65',
-    label: 'cedar.dvdda.com',
-    host: 'cedar.dvdda.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line439',
-    name: '线路439',
-    label: 'emberon.bgznp.com',
-    host: 'emberon.bgznp.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line109',
-    name: '线路109',
-    label: 'oak.scnjrm.com',
-    host: 'oak.scnjrm.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
-  _prodBuiltin(
-    id: 'line119',
-    name: '线路119',
-    label: 'sage.dvdda.com',
-    host: 'sage.dvdda.com',
-    scanUrl: 'https://zenty.scnjrm.com',
-  ),
+  for (final seed in _kProdLineHostSeeds)
+    _prodBuiltin(
+      id: seed.$1,
+      host: seed.$2,
+      scanUrl: _prodScanUrl,
+    ),
+];
+
+/// (id, host) — tier1→tier4 顺序。
+const List<(String, String)> _kProdLineHostSeeds = [
+  ('line1', 'jjk5.bobobo.site'),
+  ('line2', 'xtwg.bobobo.site'),
+  ('line3', 'okup.panjimaoxian.site'),
+  ('line4', 'nimbus.dvdda.com'),
+  ('line5', 'emberon.bgznp.com'),
+  ('line6', 'a1sv.cqtsdx.top'),
+  ('line7', 'xjhk.bobobo.site'),
+  ('line8', 'ob5e.wansuxinxi.site'),
+  ('line9', 'zhkh.panjimaoxian.site'),
+  ('line10', 'v5rh.cqtsdx.top'),
+  ('line11', 'mieb.bobobo.site'),
+  ('line12', 'mp68.wansuxinxi.site'),
+  ('line13', 'aki8.panjimaoxian.site'),
+  ('line14', 'u42o.cqtsdx.top'),
+  ('line15', 'jbzx.bobobo.site'),
+  ('line16', 'jivy.wansuxinxi.site'),
+  ('line17', 'kv51.panjimaoxian.site'),
+  ('line18', 'jpgx.cqtsdx.top'),
+  ('line19', 'rlnu.bobobo.site'),
+  ('line20', 'z2ga.wansuxinxi.site'),
+  ('line21', 'rqoo.panjimaoxian.site'),
+  ('line22', 'klal.cqtsdx.top'),
+  ('line23', 'canyon.bgznp.com'),
+  ('line24', 'mint.scnjrm.com'),
+  ('line25', 'anvil.bgznp.com'),
+  ('line26', 'sage.scnjrm.com'),
+  ('line27', 'nova.dvdda.com'),
+  ('line28', 'onyx.bgznp.com'),
+  ('line29', 'quartz.scnjrm.com'),
+  ('line30', 'prism.dvdda.com'),
+  ('line31', 'nimbus.bgznp.com'),
+  ('line32', 'prism.scnjrm.com'),
+  ('line33', 'cedar.dvdda.com'),
+  ('line34', 'oak.scnjrm.com'),
+  ('line35', 'sage.dvdda.com'),
+  ('line36', 'qcz0.wansuxinxi.site'),
+  ('line37', 'znqw.panjimaoxian.site'),
 ];
 
 LineConfig _testBuiltin({
@@ -378,25 +220,25 @@ LineConfig _testBuiltin({
 final List<LineConfig> kBuiltinTestLines = [
   _testBuiltin(
     id: 'line1',
-    name: '线路1',
+    name: 'line1',
     label: 'de010 主线路',
     host: 'kivola.de010.com',
   ),
   _testBuiltin(
     id: 'line2',
-    name: '线路2',
+    name: 'line2',
     label: 'de010 备用线路1',
     host: 'mexato.de010.com',
   ),
   _testBuiltin(
     id: 'line3',
-    name: '线路3',
+    name: 'line3',
     label: 'de010 备用线路2',
     host: 'roxani.de010.com',
   ),
   _testBuiltin(
     id: 'line4',
-    name: '线路4',
+    name: 'line4',
     label: 'de010 备用线路3',
     host: 'setura.de010.com',
   ),
@@ -475,11 +317,15 @@ LineConfig lineById(String? id) {
   final override = _byIdOverride;
   if (override != null) return override(id);
   if (id == null) return kDefaultLine;
-  if (id == 'line_local' && !kDebugMode) {
+  final normalized = normalizeLegacyLineId(id);
+  if (normalized == 'line_local' && !kDebugMode) {
     return kBuiltinProductionLines.first;
   }
   for (final line in kVisibleLines) {
-    if (line.id == id) return line;
+    if (line.id == normalized) return line;
+  }
+  for (final seed in kBuiltinProductionLines) {
+    if (seed.id == normalized) return seed;
   }
   return kDefaultLine;
 }

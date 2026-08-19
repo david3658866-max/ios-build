@@ -132,7 +132,7 @@ abstract final class LineSwitchUtil {
     required String currentId,
     required Map<String, LineProbeCacheEntry?> probeCache,
     int softCap = panelSoftCap,
-    bool Function(String id) isPreferred = isPreferredBuiltinLine,
+    bool Function(String id) isPreferred = isActiveTierLine,
   }) {
     final source = runtimeLines.length <= softCap
         ? runtimeLines

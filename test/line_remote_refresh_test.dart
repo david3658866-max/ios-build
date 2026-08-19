@@ -139,12 +139,14 @@ void main() {
     expect(repo.productionLines.single.id, 'line5');
   });
 
-    test('prod builtins seed 35 lines (20 RU + 15 old)', () {
-    expect(kBuiltinProdLines.length, 35);
-    expect(kBuiltinProdLines.first.id, 'line448');
+    test('prod builtins seed 37 tier-ordered lines', () {
+    expect(kBuiltinProdLines.length, 37);
+    expect(kBuiltinProdLines.first.id, 'line1');
     expect(kBuiltinProdLines.first.host, 'jjk5.bobobo.site');
-    expect(kBuiltinProdLines.last.id, 'line119');
-    expect(kBuiltinProdLines.last.host, 'sage.dvdda.com');
-    expect(kLineConfigVersion, '2026-08-04-prod-35p');
+    expect(kBuiltinProdLines[1].id, 'line2');
+    expect(kBuiltinProdLines[1].host, 'xtwg.bobobo.site');
+    expect(kBuiltinProdLines.last.id, 'line37');
+    expect(kLineConfigVersion, '2026-08-19-prod-tiered');
+    expect(normalizeLegacyLineId('line448'), 'line1');
   });
 }

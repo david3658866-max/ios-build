@@ -150,8 +150,10 @@ class KvStore {
 
   // ---- 当前线路 ----
 
-  String getLineId() =>
-      (_box.get(StorageKeys.lineId) as String?) ?? kDefaultLine.id;
+  String getLineId() {
+    final raw = (_box.get(StorageKeys.lineId) as String?) ?? kDefaultLine.id;
+    return normalizeLegacyLineId(raw);
+  }
 
   Future<void> setLineId(String lineId) =>
       _box.put(StorageKeys.lineId, lineId);

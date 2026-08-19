@@ -368,11 +368,23 @@ class LineNotifier extends Notifier<LineConfig> {
     }
 
     _apiFailoverTriedIds.add(state.id);
-    final next = bestHealthyCandidate(
+    var next = bestHealthyCandidate(
       excludeId: state.id,
       excludeIds: _apiFailoverTriedIds,
       requireFreshProbe: true,
+      maxTier: 3,
     );
+    if (next == null) {
+      log.i('[Line] api failover: refresh probe for tier4 fallback');
+      await refreshHealthyLines(triggerSource: 'api_connection_failover_probe');
+      if (!ref.mounted) return false;
+      next = bestHealthyCandidate(
+        excludeId: state.id,
+        excludeIds: _apiFailoverTriedIds,
+        requireFreshProbe: true,
+        maxTier: 4,
+      );
+    }
     if (next == null) {
       log.w('[Line] api failover: no healthy candidate');
       return false;
@@ -512,12 +524,12 @@ class LineNotifier extends Notifier<LineConfig> {
 
   /// 从近期探活结果里选延迟最低的可用线（排除 [excludeId] 与 [excludeIds]）。
   ///
-  /// [requireFreshProbe] 为 true 时只采信 [LineSwitchUtil.apiFailoverProbeMaxAge]
-  /// 内的成功探活，避免 adopt 到过期「通」缓存。
+  /// 默认仅 tier 1~3；[maxTier] 控制最高可用层级。
   LineConfig? bestHealthyCandidate({
     required String excludeId,
     Set<String> excludeIds = const {},
     bool requireFreshProbe = false,
+    int maxTier = 3,
   }) {
     final tried = {...excludeIds, excludeId};
     final cache = ref.read(lineProbeCacheProvider);
@@ -528,24 +540,39 @@ class LineNotifier extends Notifier<LineConfig> {
       return LineSwitchUtil.isProbeFreshForApiFailover(entry);
     }
 
+    int tierRank(String id) => linePriorityTier(normalizeLegacyLineId(id));
+
+    bool tierAllowed(String id) => tierRank(id) <= maxTier;
+
     final fromLast = LineSwitchUtil.nextHealthyCandidate(
-      healthySortedByLatency: lastHealthyLines,
+      healthySortedByLatency: lastHealthyLines
+          .where((l) => tierAllowed(l.id))
+          .toList(growable: false),
       triedIds: tried,
     );
     if (fromLast != null && usable(fromLast.id)) return fromLast;
 
-    final healthy = <({LineConfig line, int ms})>[];
+    final healthy = <({LineConfig line, int ms, int tier})>[];
     for (final line in LineRepository.instance.probeCandidateLines) {
       if (tried.contains(line.id)) continue;
+      if (!tierAllowed(line.id)) continue;
       final entry = cache[line.id];
       if (entry == null || !entry.ok) continue;
       if (requireFreshProbe &&
           !LineSwitchUtil.isProbeFreshForApiFailover(entry)) {
         continue;
       }
-      healthy.add((line: line, ms: entry.latencyMs ?? 999999));
+      healthy.add((
+        line: line,
+        ms: entry.latencyMs ?? 999999,
+        tier: tierRank(line.id),
+      ));
     }
-    healthy.sort((a, b) => a.ms.compareTo(b.ms));
+    healthy.sort((a, b) {
+      final byTier = a.tier.compareTo(b.tier);
+      if (byTier != 0) return byTier;
+      return a.ms.compareTo(b.ms);
+    });
     return healthy.isEmpty ? null : healthy.first.line;
   }
 
@@ -730,6 +757,7 @@ class LineNotifier extends Notifier<LineConfig> {
                   lines: probeLines,
                   priorHealth: prior,
                   deviceNetworkType: networkType,
+                  maxTier: exhaustive ? 4 : 3,
                 );
       if (!ref.mounted) return;
 
@@ -758,7 +786,13 @@ class LineNotifier extends Notifier<LineConfig> {
       if (ref.mounted) {
         ref.read(lineProbeCacheProvider.notifier).upsertAll(cacheUpdates);
       }
-      healthy.sort((a, b) => a.ms.compareTo(b.ms));
+      healthy.sort((a, b) {
+        final ta = linePriorityTier(a.line.id);
+        final tb = linePriorityTier(b.line.id);
+        final byTier = ta.compareTo(tb);
+        if (byTier != 0) return byTier;
+        return a.ms.compareTo(b.ms);
+      });
       if (lastHealthyLines.isNotEmpty &&
           (fastAuth || triggerSource == 'auth_probe_topup')) {
         // 快速探 / 后台补探：与已有通线合并；本轮已探失败的要从候选里摘掉。
@@ -778,7 +812,13 @@ class LineNotifier extends Notifier<LineConfig> {
           }
         }
         final merged = byId.values.toList()
-          ..sort((a, b) => a.ms.compareTo(b.ms));
+          ..sort((a, b) {
+            final ta = linePriorityTier(a.line.id);
+            final tb = linePriorityTier(b.line.id);
+            final byTier = ta.compareTo(tb);
+            if (byTier != 0) return byTier;
+            return a.ms.compareTo(b.ms);
+          });
         lastHealthyLines = merged.map((e) => e.line).toList(growable: false);
       } else {
         lastHealthyLines = healthy.map((e) => e.line).toList(growable: false);
@@ -870,6 +910,7 @@ class LineNotifier extends Notifier<LineConfig> {
         priorHealth: prior,
         maxBatches: 1,
         deviceNetworkType: networkType,
+        maxTier: 3,
       );
       if (!ref.mounted) return;
 

@@ -38,14 +38,23 @@ class FriendStore extends Notifier<FriendState> {
   Future<void> loadFriends() async {
     try {
       final friends = await ref.read(friendApiProvider).list();
-      state = state.copyWith(friends: friends);
+      List<FriendRequest> requests = state.requests;
       try {
-        await loadRequests();
+        requests = await ref.read(friendApiProvider).requestList();
       } catch (e) {
-        
+        // 申请列表失败时仍用好友列表纠偏本地 pending
       }
+      final friendIds = friends
+          .where((f) => !f.deleted)
+          .map((f) => f.id)
+          .toSet();
+      // 已是好友则清掉对应 pending，避免离线漏推后一直「等待对方验证」
+      requests = requests
+          .where((r) =>
+              !friendIds.contains(r.recvId) && !friendIds.contains(r.sendId))
+          .toList();
+      state = state.copyWith(friends: friends, requests: requests);
     } catch (e) {
-      
       rethrow;
     }
   }
@@ -70,9 +79,34 @@ class FriendStore extends Notifier<FriendState> {
   }
 
   bool isPendingRequest(int userId) {
+    if (isFriend(userId)) return false;
     return state.requests.any(
       (r) => r.recvId == userId && r.status == RequestStatus.pending,
     );
+  }
+
+  /// 已成为好友时的纠偏：清 pending，并尽量补齐好友资料。
+  void onBecameFriends(int peerId) {
+    removePendingRelatedTo(peerId);
+    if (isFriend(peerId)) return;
+    unawaited(() async {
+      try {
+        await refreshFriend(peerId);
+      } catch (_) {
+        try {
+          await loadFriends();
+        } catch (_) {}
+      }
+    }());
+  }
+
+  void removePendingRelatedTo(int peerId) {
+    final next = state.requests
+        .where((r) => r.recvId != peerId && r.sendId != peerId)
+        .toList();
+    if (next.length != state.requests.length) {
+      state = state.copyWith(requests: next);
+    }
   }
 
   /// 从服务端刷新单个好友并保留在线状态。
@@ -123,6 +157,7 @@ class FriendStore extends Notifier<FriendState> {
 
   void addFriend(Friend friend) {
     _upsertFriend(friend);
+    removePendingRelatedTo(friend.id);
     unawaited(syncChatFromFriend(friend));
   }
 
