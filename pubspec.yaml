@@ -145,9 +145,6 @@ flutter:
     - assets/onboarding/
     - assets/audio/
     - assets/emoji/
-    - assets/hybrid/html/rtc-private/
-    - assets/hybrid/html/rtc-group/
-
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
 
