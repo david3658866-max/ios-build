@@ -58,8 +58,12 @@ abstract final class MediaPermissionUtil {
     ),
   };
 
+  /// 相机/麦克风等：limited 可视为可用。相册「全部授权」场景请另用 [isFullGrantedStatus]。
   static bool isGrantedStatus(PermissionStatus status) =>
       status.isGranted || status.isLimited;
+
+  /// 聊天发图要求的「允许全部」：不接受 limited / 仅所选。
+  static bool isFullGrantedStatus(PermissionStatus status) => status.isGranted;
 
   /// 聊天场景：按按钮使用精确用途说明与权限组合。
   static Future<bool> ensureScenario(
@@ -116,8 +120,7 @@ abstract final class MediaPermissionUtil {
   ///
   /// [includeVideo] 为 true 时，Android 13+ 会额外检查视频读取权限（选视频场景）。
   /// [purpose] 可覆盖默认引导用途说明（聊天场景请用 [ensureScenario]）。
-  /// [requireFullAlbumAccess] 为 true 时，额外用 photo_manager 核对相册访问权。
-  /// 「仅所选照片」仍先放行试选；网格失败时再引导「允许全部」。
+  /// [requireFullAlbumAccess] 为 true 时，必须「允许全部」相册；「仅所选」不可发图。
   static Future<bool> ensure(
     BuildContext context,
     MediaPermissionKind kind, {
@@ -130,7 +133,10 @@ abstract final class MediaPermissionUtil {
       kind,
       includeVideo: includeVideo,
     );
+    if (!context.mounted) return false;
     final meta = _metaMap[kind]!;
+    // permission_handler 阶段允许 limited 过第一关；发图「必须全部」由下方
+    // photo_manager isAuth 最终裁定（并可先尝试系统升级弹窗）。
     final ok = await _ensurePermissions(
       context,
       permissions: permissions,
@@ -140,6 +146,7 @@ abstract final class MediaPermissionUtil {
     );
     if (!ok) return false;
     if (requireFullAlbumAccess && kind == MediaPermissionKind.album) {
+      if (!context.mounted) return false;
       return _ensureFullAlbumAccess(
         context,
         purpose: purpose ?? meta.purpose,
@@ -156,9 +163,8 @@ abstract final class MediaPermissionUtil {
     ),
   );
 
-  /// permission_handler 把 limited 当已授权，但 wechat_assets_picker /
-  /// photo_manager 在「仅所选照片」下可能失败。这里先确认至少有访问权；
-  /// 若仅为 limited 仍放行试选，失败时再引导「允许全部」。
+  /// 聊天发图要求「允许全部」。permission_handler 会把 limited 当已授权，
+  /// 这里用 photo_manager 的 [PermissionState.isAuth] 最终卡死部分授权。
   static Future<bool> _ensureFullAlbumAccess(
     BuildContext context, {
     required String purpose,
@@ -175,37 +181,76 @@ abstract final class MediaPermissionUtil {
       );
       if (state.isAuth) return true;
 
-      // 有限访问：先放行，网格若挂再由 picker 侧引导。
+      // 部分授权：先尝试系统升级为全部，再不行才去设置。
       if (state.hasAccess) {
-        UiBreadcrumb.add('album_perm_limited');
-        return true;
+        UiBreadcrumb.add('album_perm_limited_blocked');
+        try {
+          state = await PhotoManager.requestPermissionExtend(
+            requestOption: _photoOption,
+          );
+        } catch (e) {
+          UiBreadcrumb.add('album_perm_upgrade_err', detail: '$e');
+        }
+        if (state.isAuth) return true;
+        if (!context.mounted) return false;
+        return _guidePartialAndRecheck(context, purpose: purpose);
       }
 
-      // 无访问：走系统申请。
+      // 无访问：再走一次系统申请（可能弹出「全部 / 所选」）。
       state = await PhotoManager.requestPermissionExtend(
         requestOption: _photoOption,
       );
-      if (state.isAuth || state.hasAccess) return true;
+      if (state.isAuth) return true;
+      if (state.hasAccess) {
+        UiBreadcrumb.add('album_perm_limited_after_request');
+        if (!context.mounted) return false;
+        return _guidePartialAndRecheck(context, purpose: purpose);
+      }
       if (!context.mounted) return false;
-      await _showGuide(
+      final albumPerms = await _albumPermissions();
+      if (!context.mounted) return false;
+      final go = await _showGuide(
         context,
-        permissions: await _albumPermissions(),
+        permissions: albumPerms,
         purpose: purpose,
         guideFeatureName: guideFeatureName,
         albumAccess: true,
       );
+      if (go) {
+        await PermissionGuideUtil.waitUntilReturnedFromSettings();
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      }
       state = await PhotoManager.getPermissionState(
         requestOption: _photoOption,
       );
-      return state.isAuth || state.hasAccess;
+      return state.isAuth;
     } catch (e) {
       UiBreadcrumb.add('album_perm_pm_err', detail: '$e');
-      // photo_manager 异常时不阻断；后续 AssetPicker 仍可能可用。
-      return true;
+      // 无法判定时不放行，避免部分授权静默进选图后失败。
+      return false;
     }
   }
 
-  static Future<void> _showPartialAlbumGuide(
+  static Future<bool> _guidePartialAndRecheck(
+    BuildContext context, {
+    required String purpose,
+  }) async {
+    final go = await _showPartialAlbumGuide(context, purpose: purpose);
+    if (go != true) return false;
+    await PermissionGuideUtil.waitUntilReturnedFromSettings();
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    final state = await PhotoManager.getPermissionState(
+      requestOption: _photoOption,
+    );
+    UiBreadcrumb.add(
+      'album_perm_after_settings',
+      detail: 'auth=${state.isAuth},access=${state.hasAccess}',
+    );
+    return state.isAuth;
+  }
+
+  /// 返回 true 表示用户点了「去设置」。
+  static Future<bool> _showPartialAlbumGuide(
     BuildContext context, {
     required String purpose,
   }) async {
@@ -220,15 +265,18 @@ abstract final class MediaPermissionUtil {
     );
     if (go == true) {
       await PermissionGuideUtil.openAppSystemSettings();
+      return true;
     }
+    return false;
   }
 
-  /// 选图失败时引导用户从「仅所选」改为「允许全部」。
-  static Future<void> guidePartialAlbumAccess(
+  /// 选图失败时引导「仅所选 → 允许全部」；若用户去设置并成功升级为全部则返回 true。
+  static Future<bool> guidePartialAlbumAccess(
     BuildContext context, {
     required String purpose,
-  }) =>
-      _showPartialAlbumGuide(context, purpose: purpose);
+  }) {
+    return _guidePartialAndRecheck(context, purpose: purpose);
+  }
 
   static Future<bool> _ensurePermissions(
     BuildContext context, {
@@ -236,29 +284,39 @@ abstract final class MediaPermissionUtil {
     required String purpose,
     String? guideFeatureName,
     bool albumAccess = false,
+    bool allowLimited = true,
   }) async {
     if (permissions.isEmpty) return true;
-    if (await _allGranted(permissions)) return true;
+    if (await _allGranted(permissions, allowLimited: allowLimited)) {
+      return true;
+    }
 
     UiBreadcrumb.add(
       'perm_request',
       detail: guideFeatureName ?? purpose,
     );
-    await _requestMissing(permissions);
-    if (await _allGranted(permissions)) return true;
+    await _requestMissing(permissions, allowLimited: allowLimited);
+    if (await _allGranted(permissions, allowLimited: allowLimited)) {
+      return true;
+    }
 
     if (!context.mounted) return false;
     // 拒绝后系统常因 USER_FIXED 不再弹框；若只在 permanentlyDenied 时引导，
     // 部分机型会「点相册无反应」。未授权时一律给设置引导。
-    await _showGuide(
+    final go = await _showGuide(
       context,
       permissions: permissions,
       purpose: purpose,
       guideFeatureName: guideFeatureName,
       albumAccess: albumAccess,
+      allowLimited: allowLimited,
     );
+    if (go) {
+      await PermissionGuideUtil.waitUntilReturnedFromSettings();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
 
-    return _allGranted(permissions);
+    return _allGranted(permissions, allowLimited: allowLimited);
   }
 
   static Future<List<Permission>> _permissionsFor(
@@ -310,18 +368,29 @@ abstract final class MediaPermissionUtil {
     }
   }
 
-  static Future<bool> _allGranted(List<Permission> permissions) async {
+  static bool _statusOk(PermissionStatus status, {required bool allowLimited}) {
+    if (allowLimited) return isGrantedStatus(status);
+    return isFullGrantedStatus(status);
+  }
+
+  static Future<bool> _allGranted(
+    List<Permission> permissions, {
+    required bool allowLimited,
+  }) async {
     for (final permission in permissions) {
       final status = await permission.status;
-      if (!isGrantedStatus(status)) return false;
+      if (!_statusOk(status, allowLimited: allowLimited)) return false;
     }
     return true;
   }
 
-  static Future<void> _requestMissing(List<Permission> permissions) async {
+  static Future<void> _requestMissing(
+    List<Permission> permissions, {
+    required bool allowLimited,
+  }) async {
     for (final permission in permissions) {
       var status = await permission.status;
-      if (isGrantedStatus(status)) continue;
+      if (_statusOk(status, allowLimited: allowLimited)) continue;
       if (status.isPermanentlyDenied || status.isRestricted) continue;
       status = await permission.request();
     }
@@ -330,11 +399,12 @@ abstract final class MediaPermissionUtil {
   static Future<List<String>> _missingDisplayNames(
     List<Permission> permissions, {
     required bool albumAccess,
+    required bool allowLimited,
   }) async {
     final names = <String>[];
     for (final permission in permissions) {
       final status = await permission.status;
-      if (!isGrantedStatus(status)) {
+      if (!_statusOk(status, allowLimited: allowLimited)) {
         names.add(_displayName(permission, albumAccess: albumAccess));
       }
     }
@@ -361,7 +431,8 @@ abstract final class MediaPermissionUtil {
     if (unique.length == 2) {
       return '「${unique[0]}」和「${unique[1]}」';
     }
-    final head = unique.sublist(0, unique.length - 1).map((e) => '「$e」').join('、');
+    final head =
+        unique.sublist(0, unique.length - 1).map((e) => '「$e」').join('、');
     return '$head和「${unique.last}」';
   }
 
@@ -370,7 +441,7 @@ abstract final class MediaPermissionUtil {
     required List<String> missing,
   }) {
     if (albumAccess) {
-      return '请在系统设置中开启「照片和视频」相关权限';
+      return '请在系统设置中开启「照片和视频」并选择「允许全部」';
     }
     if (missing.isEmpty) {
       return '请在系统设置中开启相关权限';
@@ -378,17 +449,20 @@ abstract final class MediaPermissionUtil {
     return '请在系统设置中开启${_formatQuotedList(missing)}相关权限';
   }
 
-  static Future<void> _showGuide(
+  static Future<bool> _showGuide(
     BuildContext context, {
     required List<Permission> permissions,
     required String purpose,
     String? guideFeatureName,
     bool albumAccess = false,
+    bool allowLimited = true,
   }) async {
     final missing = await _missingDisplayNames(
       permissions,
       albumAccess: albumAccess,
+      allowLimited: allowLimited,
     );
+    if (!context.mounted) return false;
     final title = albumAccess
         ? PermissionGuideUtil.contactsPermissionGuideTitle(
             guideFeatureName ?? '相册',
@@ -413,6 +487,8 @@ abstract final class MediaPermissionUtil {
     );
     if (go == true) {
       await PermissionGuideUtil.openAppSystemSettings();
+      return true;
     }
+    return false;
   }
 }

@@ -17,6 +17,7 @@ import 'core/utils/chat_media_util.dart';
 import 'core/utils/device_file_log.dart';
 import 'services/diagnostics/session_exit_tracker.dart';
 import 'services/diagnostics/ui_breadcrumb.dart';
+import 'services/screenshot_detect_service.dart';
 
 Future<void> main() async {
   final widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
@@ -116,6 +117,8 @@ Future<void> main() async {
 
   log.i('星语 IM 启动');
   debugPrint('[main] runApp');
+  // 尽早挂上原生截屏 EventChannel，避免进会话前 sink 为空。
+  ScreenshotDetectService.ensureListening();
   runApp(
     ProviderScope(
       overrides: [kvStoreProvider.overrideWithValue(kv)],

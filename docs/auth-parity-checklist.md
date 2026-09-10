@@ -23,7 +23,7 @@
 | A9 | 立即登录按钮 | submit | `GradientButton` | ✅ | |
 | A10 | 手机号格式校验 toast | validate | `AuthFormUtil.phoneValidationError` | ✅ | |
 | A11 | 登录 API + 存 token | login | `authController.loginWithPassword` | ✅ | |
-| A12 | 记住手机号/密码（本地） | storage | `kvStore` loginPhone/savedPassword | ✅ | |
+| A12 | 记住手机号/密码（本地） | storage | 手机号 Hive + 密码 Keystore；登出保留回填 | ✅ | `rememberLoginCredentials` |
 | A13 | 跳转注册「立即注册」 | navigator register | `context.push register` | ✅ | |
 | A14 | 图形验证码弹窗 | captcha-image（仅发短信） | ⏭ | uniapp 密码登录 submit 无验证码；找回密码/绑定有 |
 | A15 | 多种登录方式切换 | phone/username 等 modes | `AuthLoginModeUtil` | ✅ | uniapp `modes()` 当前仅 username；Flutter 等同 |

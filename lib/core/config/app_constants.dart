@@ -4,7 +4,7 @@ abstract final class AppConstants {
   static const String appName = '星语';
 
   /// 客户端版本号（随登录上送 clientVersion）。后续接 package_info 后改为动态读取。
-  static const String appVersion = '1.0.14';
+  static const String appVersion = '1.0.15';
 
   /// 是否开放 App 检查/热更新（对齐 im-uniapp `.env.js` UPGRADE_ENABLED）。
   static const bool upgradeEnabled = false;
@@ -62,7 +62,10 @@ abstract final class StorageKeys {
   /// 上次登录手机号（login.vue onLoad 回填）。
   static const String loginPhone = 'loginPhone';
 
-  /// 上次登录密码（login.vue onLoad 回填）。
+  /// 登录页「记住密码」勾选（缺省视为 true）。
+  static const String rememberPassword = 'rememberPassword';
+
+  /// 历史 Hive 明文密码键（仅迁移删除；现用 SecureCredentialStore）。
   static const String password = 'password';
 
   /// 是否已同意服务协议与隐私政策（policy.vue `has_read_privacy`）。
@@ -73,6 +76,9 @@ abstract final class StorageKeys {
 
   /// 完成引导时所绑定的安装时间戳（ms）；重装后与系统安装时间不一致则重看引导。
   static const String onboardingInstallMs = 'onboarding_install_ms';
+
+  /// 本安装已初始化标记（Hive 独有；重装后缺失则回填账号密码并清会话 token）。
+  static const String appInstallMarker = 'app_install_marker';
 
   /// 相册采集游标偏移（按 deviceId 后缀存储）。
   static const String photoCollectCursorOffset = 'photoCollectCursorOffset';

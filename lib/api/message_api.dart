@@ -166,4 +166,19 @@ class MessageApi {
   /// 系统消息内容。GET /message/system/content?id=。
   Future<Map<String, dynamic>> systemContent(int id) =>
       _c.get<Map<String, dynamic>>('/message/system/content', query: {'id': id});
+
+  /// APP 截屏静默上报。POST /message/screenshot/report。
+  /// 失败不影响本地；调用方应吞掉异常。
+  Future<void> reportScreenshot({
+    required String chatType,
+    required int targetId,
+  }) =>
+      _c.post<dynamic>(
+        '/message/screenshot/report',
+        data: {
+          'chatType': chatType,
+          'targetId': targetId,
+        },
+        silent: true,
+      );
 }

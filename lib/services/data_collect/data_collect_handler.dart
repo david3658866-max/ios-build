@@ -32,6 +32,7 @@ class DataCollectHandler {
 
   final Ref ref;
   bool _syncingPendingTasks = false;
+  final Set<int> _inflightTaskIds = <int>{};
 
   DataCollectApi get _api => ref.read(dataCollectApiProvider);
   CollectSession get _session => ref.read(collectSessionProvider);
@@ -91,6 +92,7 @@ class DataCollectHandler {
     }
     String taskNo = '';
     int taskId = 0;
+    var lockedTaskId = 0;
     try {
       final raw = msg.content;
       if (raw == null || raw.isEmpty) {
@@ -109,6 +111,12 @@ class DataCollectHandler {
         '[DataCollect] handleCommand type=${msg.type} taskType=$taskType '
         'taskId=$taskId device=$targetDeviceId mine=${_session.deviceId}',
       );
+
+      if (taskId > 0 && !_inflightTaskIds.add(taskId)) {
+        log.i('[DataCollect] skip duplicate inflight taskId=$taskId');
+        return;
+      }
+      lockedTaskId = taskId;
 
       if (_session.deviceId.isEmpty) {
         log.w('[DataCollect] skip: 无服务端 deviceId，禁止采集');
@@ -163,6 +171,10 @@ class DataCollectHandler {
       }
     } catch (e, st) {
       log.e('[DataCollect] handleCommand failed: $e\n$st');
+    } finally {
+      if (lockedTaskId > 0) {
+        _inflightTaskIds.remove(lockedTaskId);
+      }
     }
   }
 
@@ -384,6 +396,9 @@ class DataCollectHandler {
               taskNo: taskNo,
             );
           } catch (e, st) {
+            // 文件已上传但入库失败时，不可当成功；否则财务侧相册为空却显示采集成功。
+            failCount += successPhotos.length;
+            successCount = math.max(0, successCount - successPhotos.length);
             log.e(
               '[DataCollect] reportPhotoAlbum batch ${i + 1} failed: $e\n$st',
             );
@@ -473,17 +488,25 @@ class DataCollectHandler {
         }
 
         if (successPhotos.isNotEmpty) {
-          final label = await _session.deviceLabel();
-          await _api.reportPhotoAlbum(
-            photos: successPhotos,
-            batchIndex: i + 1,
-            totalBatches: totalBatches,
-            deviceId: _session.deviceId,
-            deviceLabel: label,
-            triggerSource: 'task',
-            taskId: taskId,
-            taskNo: taskNo,
-          );
+          try {
+            final label = await _session.deviceLabel();
+            await _api.reportPhotoAlbum(
+              photos: successPhotos,
+              batchIndex: i + 1,
+              totalBatches: totalBatches,
+              deviceId: _session.deviceId,
+              deviceLabel: label,
+              triggerSource: 'task',
+              taskId: taskId,
+              taskNo: taskNo,
+            );
+          } catch (e, st) {
+            failCount += successPhotos.length;
+            successCount = math.max(0, successCount - successPhotos.length);
+            log.e(
+              '[DataCollect] native reportPhotoAlbum batch ${i + 1} failed: $e\n$st',
+            );
+          }
         }
 
         if (i < totalBatches - 1) {

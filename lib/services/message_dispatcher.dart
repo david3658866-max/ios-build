@@ -122,6 +122,10 @@ class MessageDispatcher {
 
   Future<void> _handlePrivate(Map<String, dynamic> map) async {
     final msg = PrivateMessage.fromJson(map);
+    // 截屏 tip 仅给 Web；APP 无感丢弃
+    if (msg.type == MessageType.screenshotTip) {
+      return;
+    }
     final selfId = ref.read(userStoreProvider)?.id ?? 0;
     final friendId = msg.sendId == selfId ? msg.recvId : msg.sendId;
     final chat = ref.read(chatStoreProvider);
@@ -229,6 +233,10 @@ class MessageDispatcher {
 
   Future<void> _handleGroup(Map<String, dynamic> map) async {
     final msg = GroupMessage.fromJson(map);
+    // 截屏 tip 仅给 Web；APP 无感丢弃
+    if (msg.type == MessageType.screenshotTip) {
+      return;
+    }
     final chat = ref.read(chatStoreProvider);
     final groups = ref.read(groupStoreProvider.notifier);
 

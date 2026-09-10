@@ -34,7 +34,7 @@ class DioClient {
     _dio.interceptors.add(TokenInterceptor(TokenInterceptorDeps(
       getBaseUrl: getBaseUrl,
       getAccessToken: () => kv.accessToken,
-      refreshToken: _refreshToken,
+      refreshToken: refreshSessionResult,
       onAuthFail: onAuthFail,
       getDio: () => _dio,
     )));
@@ -59,13 +59,19 @@ class DioClient {
   Dio get dio => _dio;
 
   /// 冷启动主动刷新 token。对应 App.vue onLaunch refreshToken。
-  Future<bool> refreshSession() => _refreshToken();
+  Future<bool> refreshSession() async {
+    final result = await refreshSessionResult();
+    return result.isOk;
+  }
+
+  /// 三态 refresh：仅 [RefreshSessionResult.authInvalid] 表示应退出登录。
+  Future<RefreshSessionResult> refreshSessionResult() => _refreshToken();
 
   /// 用裸 Dio（不带 token 拦截器）刷新令牌，避免递归 401。
   /// 复刻 request.js 的 reqRefreshToken：PUT /refreshToken，header 带 refreshToken。
-  Future<bool> _refreshToken() async {
+  Future<RefreshSessionResult> _refreshToken() async {
     final info = kv.getLoginInfo();
-    if (info == null) return false;
+    if (info == null) return RefreshSessionResult.noSession;
     final bare = Dio(BaseOptions(
       baseUrl: getBaseUrl(),
       connectTimeout: const Duration(seconds: 15),
@@ -92,13 +98,20 @@ class DioClient {
         );
         await kv.setLoginInfo(newInfo);
         log.i('[Http] token refreshed');
-        return true;
+        return RefreshSessionResult.ok;
       }
       log.w('[Http] refresh rejected: code=${api.code}');
-      return false;
+      return classifyRefreshApiResponse(code: api.code, message: api.message);
+    } on DioException catch (e) {
+      log.w('[Http] refresh error: $e');
+      if (e.response != null) {
+        final api = ApiResponse.fromBody(e.response?.data);
+        return classifyRefreshApiResponse(code: api.code, message: api.message);
+      }
+      return RefreshSessionResult.transientFail;
     } catch (e) {
       log.w('[Http] refresh error: $e');
-      return false;
+      return RefreshSessionResult.transientFail;
     } finally {
       bare.close();
     }

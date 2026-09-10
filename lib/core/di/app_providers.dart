@@ -1282,8 +1282,11 @@ final dioClientProvider = Provider<DioClient>((ref) {
           httpStatus: err.response?.statusCode,
         ),
     onAuthFail: () {
-      unawaited(kv.clearLoginInfo());
-      unawaited(kv.clearStoredPassword());
+      // 防重入：线路抖动/并发 401 时只踢一次。
+      if (ref.read(authControllerProvider) != AuthStatus.authenticated) {
+        return;
+      }
+      // handleSessionExpired 内会清 token；保留记住的手机号/密码。
       ref.read(authControllerProvider.notifier).handleSessionExpired();
       log.w('[Auth] 登录已过期，已退出登录');
     },

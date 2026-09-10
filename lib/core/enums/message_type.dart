@@ -18,6 +18,8 @@ abstract final class MessageType {
   static const int receipt = 12;
   static const int tipTime = 20;
   static const int tipText = 21;
+  /// APP screenshot tip for peer Web only; APP must drop.
+  static const int screenshotTip = 22;
   static const int loading = 30;
   static const int actRtVoice = 40;
   static const int actRtVideo = 41;

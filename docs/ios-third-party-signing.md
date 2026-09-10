@@ -36,8 +36,19 @@ Run the `ios-third-party-signing` workflow in Codemagic. It will:
 
 1. Run `flutter pub get`.
 2. Run `flutter build ios --release --no-codesign --dart-define=APP_ENV=prod`.
-3. Package `Runner.app` into an unsigned IPA.
-4. Export `Runner-unsigned-prod.ipa`.
+3. Verify `iconfont` is inside `Runner.app` (`tool/verify-ios-iconfont.js`).
+4. Package `Runner.app` into an unsigned IPA.
+5. Verify `iconfont` again inside the IPA.
+6. Export `Runner-unsigned-prod.ipa`.
+
+If either verify step fails, do **not** hand the IPA to the signing provider.
+
+Local check (any `.app` / `.ipa`):
+
+```bash
+node tool/verify-ios-iconfont.js build/ios/iphoneos/Runner.app
+node tool/verify-ios-iconfont.js build/ios/Runner-unsigned-prod.ipa
+```
 
 ## Signing Provider Handoff
 
@@ -50,6 +61,7 @@ Send `Runner-unsigned-prod.ipa` to the provider and ask them to:
 - No in-place upgrade support is required for the first test.
 - Do not remove `Info.plist` permission descriptions.
 - Re-sign the main app and embedded frameworks completely.
+- **Do not strip, rewrite, or omit** `Frameworks/App.framework` or its `flutter_assets` (especially `fonts/` and `FontManifest.json`). Chat input icons (voice / emoji / +) depend on `iconfont.ttf`; removing it shows boxed `?` in the send bar.
 
 If the provider cannot keep the Bundle ID, it is acceptable for the first install test, but they should keep the replacement Bundle ID stable across builds.
 
@@ -65,9 +77,11 @@ If the provider cannot keep the Bundle ID, it is acceptable for the first instal
 - QR scanning works.
 - Contacts permission prompt and access work.
 - File picking, preview, or download works.
+- Chat send bar shows voice / emoji / + icons (not boxed `?`).
 
 ## Risks
 
 - Third-party signing can be revoked by Apple.
 - Changing Bundle ID makes permissions, login state, and local data behave like a new app.
 - Incomplete re-signing can cause startup crashes or permission failures.
+- Stripping `App.framework/flutter_assets` (fonts) causes chat-bar iconfont to render as `?`.

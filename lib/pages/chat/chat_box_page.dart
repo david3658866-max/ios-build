@@ -37,6 +37,7 @@ import '../../router/app_router.dart';
 import '../../services/rtc_service.dart';
 import '../../stores/friend_store.dart';
 import '../../services/offline_sync.dart';
+import '../../services/screenshot_detect_service.dart';
 import '../../stores/chat_store.dart';
 import '../../models/group.dart';
 import '../../models/friend.dart';
@@ -177,6 +178,16 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
     _scrollCtrl.addListener(_onScroll);
     _resetShowMessagesFromLocal();
     WidgetsBinding.instance.addPostFrameCallback((_) => _onEnter());
+    ScreenshotDetectService.setActiveChat(
+      chatType: widget.chatType,
+      targetId: widget.targetId,
+      reporter: ({required String chatType, required int targetId}) async {
+        await ref.read(messageApiProvider).reportScreenshot(
+              chatType: chatType,
+              targetId: targetId,
+            );
+      },
+    );
   }
 
   /// 对齐 uniapp onLoad `resetShowMessages`：基于本地已有消息初始化窗口，不清空。
@@ -254,6 +265,10 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
 
   @override
   void dispose() {
+    ScreenshotDetectService.clearActiveChat(
+      chatType: widget.chatType,
+      targetId: widget.targetId,
+    );
     _highlightTimer?.cancel();
     _lockScrollTimer?.cancel();
     _topLoadDebounceTimer?.cancel();
@@ -879,7 +894,9 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
     added += _prependHistoryMessages(local);
     if (local.length >= targetCount) return added;
 
-    final oldestId = anchor.id;
+    // 本地不足时，用当前列表最早一条（含刚 prepend 的本地）的 id 向服务端要更早历史
+    final oldestAfterLocal = _currentMessagesSnapshot()?.firstOrNull;
+    final oldestId = oldestAfterLocal?.id ?? anchor.id;
     if (_historyReachedStart || oldestId == null || oldestId <= 0) {
       if (local.isEmpty && mounted) {
         setState(() => _historyReachedStart = true);
@@ -895,6 +912,10 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
           maxId: oldestId,
           limit: targetCount,
         );
+    if (serverLoaded == null) {
+      // 网络失败：不标已到头，保留已 prepend 的本地结果
+      return added;
+    }
     if (serverLoaded <= 0) {
       if (mounted) {
         setState(() => _historyReachedStart = true);

@@ -5,6 +5,9 @@ import DeviceCheck
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private var screenshotEventSink: FlutterEventSink?
+  private var screenshotObserver: NSObjectProtocol?
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -29,6 +32,50 @@ import DeviceCheck
         result(FlutterMethodNotImplemented)
       }
     }
+
+    let screenshotChannel = FlutterEventChannel(
+      name: "com.cyberis.vortek/screenshot",
+      binaryMessenger: messenger
+    )
+    screenshotChannel.setStreamHandler(ScreenshotStreamHandler(owner: self))
+  }
+
+  fileprivate func startScreenshotListening(events: @escaping FlutterEventSink) {
+    screenshotEventSink = events
+    if screenshotObserver != nil { return }
+    screenshotObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.userDidTakeScreenshotNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.screenshotEventSink?(nil)
+    }
+  }
+
+  fileprivate func stopScreenshotListening() {
+    if let observer = screenshotObserver {
+      NotificationCenter.default.removeObserver(observer)
+      screenshotObserver = nil
+    }
+    screenshotEventSink = nil
+  }
+}
+
+private class ScreenshotStreamHandler: NSObject, FlutterStreamHandler {
+  weak var owner: AppDelegate?
+
+  init(owner: AppDelegate) {
+    self.owner = owner
+  }
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    owner?.startScreenshotListening(events: events)
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    owner?.stopScreenshotListening()
+    return nil
   }
 }
 

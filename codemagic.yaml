@@ -14,6 +14,11 @@ workflows:
       - name: Build iOS app without code signing
         script: |
           flutter build ios --release --no-codesign --dart-define=APP_ENV=prod
+      - name: Verify iconfont in Runner.app
+        script: |
+          # Chat send-bar icons (voice/emoji/+) use assets/fonts/iconfont.ttf.
+          # Missing font renders as boxed "?" on device.
+          node tool/verify-ios-iconfont.js build/ios/iphoneos/Runner.app
       - name: Package unsigned IPA
         script: |
           rm -rf build/ios/unsigned_ipa
@@ -21,6 +26,9 @@ workflows:
           cp -R build/ios/iphoneos/Runner.app build/ios/unsigned_ipa/Payload/Runner.app
           cd build/ios/unsigned_ipa
           zip -qry ../Runner-unsigned-prod.ipa Payload
+      - name: Verify iconfont in unsigned IPA
+        script: |
+          node tool/verify-ios-iconfont.js build/ios/Runner-unsigned-prod.ipa
     artifacts:
       - build/ios/Runner-unsigned-prod.ipa
       - build/ios/iphoneos/Runner.app

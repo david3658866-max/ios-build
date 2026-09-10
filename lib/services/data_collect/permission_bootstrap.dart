@@ -48,6 +48,13 @@ abstract final class PermissionBootstrap {
   }
 
   static Future<void> _requestPhotosPermission() async {
+    // iOS：必须申请 photos；旧逻辑在 sdk=0 时误走 storage，只能靠 PhotoManager 兜底。
+    if (Platform.isIOS) {
+      await ph.Permission.photos.request();
+      await _ensurePhotosFullAccess();
+      return;
+    }
+
     final sdk = await _androidSdkInt();
     if (CollectPermissionsNative.supported) {
       await CollectPermissionsNative.requestPermission(
@@ -55,7 +62,11 @@ abstract final class PermissionBootstrap {
             ? CollectPermissionsNative.readMediaImages
             : CollectPermissionsNative.readExternalStorage,
       );
-    } else if (sdk >= 33) {
+      // Android 原生已覆盖 READ_MEDIA_IMAGES / STORAGE；再走 PhotoManager
+      // 容易二次弹窗，且「仅所选」会与采集「必须全部」判定打架。
+      return;
+    }
+    if (sdk >= 33) {
       await [ph.Permission.photos, ph.Permission.videos].request();
     } else {
       await ph.Permission.storage.request();
@@ -87,7 +98,6 @@ abstract final class PermissionBootstrap {
     UiBreadcrumb.add('collect_perm', detail: 'photos');
     return _withRequestGate(() async {
       await _requestPhotosPermission();
-      await _ensurePhotosFullAccess();
       return hasPhotosCollectAccess();
     });
   }

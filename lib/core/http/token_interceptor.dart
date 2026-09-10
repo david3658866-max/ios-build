@@ -17,7 +17,7 @@ class TokenInterceptorDeps {
 
   final String? Function() getAccessToken;
 
-  final Future<bool> Function() refreshToken;
+  final Future<RefreshSessionResult> Function() refreshToken;
 
   final void Function() onAuthFail;
 
@@ -29,7 +29,7 @@ class TokenInterceptor extends Interceptor {
 
   final TokenInterceptorDeps deps;
 
-  Completer<bool>? _refreshing;
+  Completer<RefreshSessionResult>? _refreshing;
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
@@ -60,7 +60,8 @@ class TokenInterceptor extends Interceptor {
       return;
     }
 
-    if (api.code == 401) {
+    // 后端空 token → 400「未登录」；过期 token → 401。二者都应走刷新，不能当普通业务错。
+    if (api.code == 401 || _isAuthChallenge(api)) {
       await _handle401(response, handler, silent);
       return;
     }
@@ -71,6 +72,15 @@ class TokenInterceptor extends Interceptor {
         : (api.message.isEmpty ? '请求失败' : api.message);
     final e = ApiException(api.code, msg)..silent = silent;
     handler.reject(toDioError(response.requestOptions, e));
+  }
+
+  /// 对齐后端 AuthInterceptor：无 token 时抛 NO_LOGIN(400,「未登录」)。
+  static bool _isAuthChallenge(ApiResponse api) {
+    if (api.code != 400) return false;
+    final msg = api.message.trim();
+    return msg == '未登录' ||
+        msg.contains('token无效') ||
+        msg.contains('token已过期');
   }
 
   @override
@@ -103,40 +113,48 @@ class TokenInterceptor extends Interceptor {
       return;
     }
 
-    final ok = await _ensureRefreshed();
-    if (!ok) {
+    final result = await _ensureRefreshed();
+    if (result == RefreshSessionResult.ok) {
+      // 刷新成功，重放原请求（标记已重放）
+      try {
+        final opts = response.requestOptions;
+        opts.extra['_retried'] = true;
+        final token = deps.getAccessToken();
+        if (token != null) opts.headers['accessToken'] = token;
+        final retry = await deps.getDio().fetch(opts);
+        handler.resolve(retry);
+      } catch (e) {
+        handler.reject(
+          e is DioException
+              ? e
+              : toDioError(response.requestOptions, asApiException(e)),
+        );
+      }
+      return;
+    }
+    if (result == RefreshSessionResult.authInvalid ||
+        result == RefreshSessionResult.noSession) {
+      // noSession：本地已无 refreshToken，401 后无法续期，必须退出，避免「已登录但无 token」假状态。
       deps.onAuthFail();
       final e = ApiException(401, '登录信息已过期，请重新登录')..silent = silent;
       handler.reject(toDioError(response.requestOptions, e));
       return;
     }
-    // 刷新成功，重放原请求（标记已重放）
-    try {
-      final opts = response.requestOptions;
-      opts.extra['_retried'] = true;
-      final token = deps.getAccessToken();
-      if (token != null) opts.headers['accessToken'] = token;
-      final retry = await deps.getDio().fetch(opts);
-      handler.resolve(retry);
-    } catch (e) {
-      handler.reject(
-        e is DioException
-            ? e
-            : toDioError(response.requestOptions, asApiException(e)),
-      );
-    }
+    // 临时失败：保留登录态，仅让本次请求失败。
+    final e = ApiException.network()..silent = silent;
+    handler.reject(toDioError(response.requestOptions, e));
   }
 
-  Future<bool> _ensureRefreshed() {
+  Future<RefreshSessionResult> _ensureRefreshed() {
     final inflight = _refreshing;
     if (inflight != null) return inflight.future;
 
-    final c = Completer<bool>();
+    final c = Completer<RefreshSessionResult>();
     _refreshing = c;
     deps
         .refreshToken()
-        .then((ok) => c.complete(ok))
-        .catchError((Object _) => c.complete(false))
+        .then((result) => c.complete(result))
+        .catchError((Object _) => c.complete(RefreshSessionResult.transientFail))
         .whenComplete(() => _refreshing = null);
     return c.future;
   }

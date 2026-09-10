@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../api/api_providers.dart';
+import '../../core/di/app_providers.dart';
 import '../../core/utils/auth_form_util.dart';
 import '../../core/utils/user_bind_util.dart';
 import '../../core/http/api_result.dart';
@@ -159,6 +160,19 @@ class _ResetPwdPageState extends ConsumerState<ResetPwdPage> {
         'confirmPassword': confirm,
       };
       await ref.read(authApiProvider).resetPwd(body);
+      final kv = ref.read(kvStoreProvider);
+      if (kv.rememberPasswordEnabled) {
+        if (_isPhone) {
+          await kv.rememberLoginCredentials(
+            phone: acct,
+            password: pwd,
+          );
+        } else {
+          await kv.setPassword(pwd);
+        }
+      } else if (_isPhone) {
+        await kv.setLoginPhone(acct);
+      }
       if (!mounted) return;
       _toast('密码重置成功');
       await Future<void>.delayed(const Duration(milliseconds: 800));

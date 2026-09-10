@@ -5,23 +5,26 @@ import 'package:hive/hive.dart';
 import '../config/app_constants.dart';
 import '../line/line_config.dart';
 import '../../models/login_info.dart';
+import 'durable_login_remember_store.dart';
 import 'secure_credential_store.dart';
 
 /// 轻量键值存储封装（Hive）。
 ///
 /// Token 存 [SecureCredentialStore]；Hive 仅保留会话元数据。
+/// 记住的账号/密码：Secure（iOS 重装可留）+ Durable SharedPreferences（Android 备份尽力）。
 /// 消息、会话、好友、群等重数据走 drift（见 app_database.dart）。
 class KvStore {
-  KvStore(this._box, this._secure);
+  KvStore(this._box, this._secure, this._durable);
 
   static const String boxName = 'app_kv';
 
   final Box _box;
   final SecureCredentialStore _secure;
+  final DurableLoginRememberStore _durable;
 
   SecureCredentialStore get secureCredentials => _secure;
 
-  /// 打开 Hive box + 安全存储，并完成旧凭证迁移。
+  /// 打开 Hive box + 安全存储，并完成旧凭证迁移 / 重装回填。
   static Future<KvStore> open() async {
     Box box;
     try {
@@ -34,8 +37,11 @@ class KvStore {
     }
     final secure = SecureCredentialStore();
     await secure.init();
-    final store = KvStore(box, secure);
+    final durable = DurableLoginRememberStore();
+    await durable.init();
+    final store = KvStore(box, secure, durable);
     await store.migrateLegacyCredentials();
+    await store.reconcileRememberedLoginAcrossReinstall();
     return store;
   }
 
@@ -63,6 +69,75 @@ class KvStore {
       map['refreshToken'] = '';
       await _box.put(StorageKeys.loginInfo, jsonEncode(map));
     } catch (_) {}
+  }
+
+  /// 重装后 Hive 为空但 Keychain/备份可能仍有数据：清会话 token，回填账号密码。
+  ///
+  /// 注意：升级安装时 Hive 仍在，不可清 token（否则会整批被迫重新登录）。
+  Future<void> reconcileRememberedLoginAcrossReinstall() async {
+    final installed = _box.get(StorageKeys.appInstallMarker) == true;
+    if (!installed) {
+      final hiveHasSessionMeta = _box.get(StorageKeys.loginInfo) != null ||
+          getLoginInfo() != null;
+      if (!hiveHasSessionMeta) {
+        // 新装或重装：iOS Keychain 可能残留旧 token，清掉以免误自动登录。
+        await _secure.clear();
+        await _box.delete(StorageKeys.loginInfo);
+        await _box.delete(StorageKeys.devId);
+      }
+      await _box.put(StorageKeys.appInstallMarker, true);
+    }
+    await _hydrateRememberedLogin();
+  }
+
+  /// 从 Secure / Durable / Hive 合并记住的登录信息，并双写对齐。
+  Future<void> _hydrateRememberedLogin() async {
+    final hivePhone = (loginPhone ?? '').trim();
+    final securePhone = (_secure.rememberedPhone ?? '').trim();
+    final durablePhone = (_durable.phone ?? '').trim();
+    final phone = hivePhone.isNotEmpty
+        ? hivePhone
+        : (securePhone.isNotEmpty ? securePhone : durablePhone);
+
+    final remember = _secure.rememberPasswordEnabled ??
+        _durable.rememberEnabled ??
+        (_box.get(StorageKeys.rememberPassword) as bool?) ??
+        true;
+
+    String password = '';
+    if (remember) {
+      final fromSecure = _secure.rememberedPassword ?? '';
+      final fromDurable = _durable.password ?? '';
+      password = fromSecure.isNotEmpty ? fromSecure : fromDurable;
+    }
+
+    if (phone.isNotEmpty) {
+      await _box.put(StorageKeys.loginPhone, phone);
+    }
+    await _box.put(StorageKeys.rememberPassword, remember);
+
+    if (phone.isNotEmpty) {
+      await _secure.saveRememberedPhone(phone);
+    }
+    await _secure.saveRememberPasswordEnabled(remember);
+
+    if (remember && password.isNotEmpty) {
+      await _secure.saveRememberedPassword(password);
+      await _durable.save(
+        phone: phone,
+        password: password,
+        rememberEnabled: true,
+      );
+    } else {
+      if (!remember) {
+        await _secure.clearRememberedPassword();
+      }
+      await _durable.save(
+        phone: phone,
+        password: '',
+        rememberEnabled: remember,
+      );
+    }
   }
 
   // ---- 登录信息 ----
@@ -219,28 +294,102 @@ class KvStore {
 
   Future<void> clearUserInfo() => _box.delete(StorageKeys.userInfo);
 
-  // ---- 登录页回填（仅手机号，不再存密码） ----
+  // ---- 登录页回填：手机号 Hive+Secure+Durable；密码 Secure/Durable ----
 
-  String? get loginPhone => _box.get(StorageKeys.loginPhone) as String?;
+  String? get loginPhone {
+    final hive = (_box.get(StorageKeys.loginPhone) as String?)?.trim() ?? '';
+    if (hive.isNotEmpty) return hive;
+    final secure = (_secure.rememberedPhone ?? '').trim();
+    if (secure.isNotEmpty) return secure;
+    final durable = (_durable.phone ?? '').trim();
+    return durable.isEmpty ? null : durable;
+  }
 
-  Future<void> setLoginPhone(String phone) =>
-      _box.put(StorageKeys.loginPhone, phone);
+  /// 记住的密码（Keystore/Keychain / 备份恢复后可读）。
+  String? get savedPassword {
+    final secure = _secure.rememberedPassword ?? '';
+    if (secure.isNotEmpty) return secure;
+    final durable = _durable.password ?? '';
+    return durable.isEmpty ? null : durable;
+  }
 
-  /// @Deprecated 明文密码已废弃，仅用于迁移清理。
-  @Deprecated('Do not store plaintext passwords')
-  String? get savedPassword => null;
+  /// 登录页「记住密码」：从未写过时默认勾选。
+  bool get rememberPasswordEnabled {
+    final v = _box.get(StorageKeys.rememberPassword);
+    if (v == null) return true;
+    return v == true;
+  }
 
-  @Deprecated('Do not store plaintext passwords')
-  Future<void> setPassword(String pwd) async {
+  Future<void> setRememberPasswordEnabled(bool enabled) async {
+    await _box.put(StorageKeys.rememberPassword, enabled);
+    await _secure.saveRememberPasswordEnabled(enabled);
+    final phone = (loginPhone ?? '').trim();
+    if (!enabled) {
+      await _secure.clearRememberedPassword();
+      await _box.delete(StorageKeys.password);
+      await _durable.save(
+        phone: phone,
+        password: '',
+        rememberEnabled: false,
+      );
+    } else {
+      final pwd = savedPassword ?? '';
+      await _durable.save(
+        phone: phone,
+        password: pwd,
+        rememberEnabled: true,
+      );
+    }
+  }
+
+  Future<void> setLoginPhone(String phone) async {
+    final p = phone.trim();
+    await _box.put(StorageKeys.loginPhone, p);
+    await _secure.saveRememberedPhone(p);
+    await _durable.savePhone(p);
+  }
+
+  /// 登录/注册成功后记住账号，退出登录仍保留以便回填。
+  Future<void> rememberLoginCredentials({
+    required String phone,
+    required String password,
+  }) async {
+    final p = phone.trim();
+    if (p.isNotEmpty) {
+      await _box.put(StorageKeys.loginPhone, p);
+      await _secure.saveRememberedPhone(p);
+    }
+    await _box.put(StorageKeys.rememberPassword, true);
+    await _secure.saveRememberPasswordEnabled(true);
+    await _secure.saveRememberedPassword(password);
+    await _durable.save(
+      phone: p,
+      password: password,
+      rememberEnabled: true,
+    );
+    // 禁止 Hive 明文残留。
     await _box.delete(StorageKeys.password);
+  }
+
+  /// 改密后同步本机记住的密码（含 Android 备份副本）。
+  Future<void> setPassword(String pwd) async {
+    await _secure.saveRememberedPassword(pwd);
+    if (!rememberPasswordEnabled) return;
+    await _durable.save(
+      phone: (loginPhone ?? '').trim(),
+      password: pwd,
+      rememberEnabled: true,
+    );
   }
 
   Future<void> clearCredentials() async {
     await _box.delete(StorageKeys.loginPhone);
     await _box.delete(StorageKeys.password);
+    await _secure.clearRememberedLogin();
+    await _durable.clearAll();
   }
 
-  /// 登出时清理明文密码残留（保留手机号方便回填）。
+  /// 仅清 Hive 明文密码残留；记住密码走 [clearCredentials] / secure clear。
   Future<void> clearStoredPassword() => _box.delete(StorageKeys.password);
 
   // ---- 首次引导 ----

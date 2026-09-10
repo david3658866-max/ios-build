@@ -4,6 +4,9 @@
         android:name="android.permission.INTERNET"/>
     <uses-permission
         android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <!-- Android 14+ / 部分 OEM：注册本应用截屏回调需要此权限 -->
+    <uses-permission
+        android:name="android.permission.DETECT_SCREEN_CAPTURE"/>
     <!-- 相册：Android 13+ / 旧版存储 -->
     <uses-permission
         android:name="android.permission.READ_MEDIA_IMAGES"/>
@@ -52,7 +55,7 @@
         android:label="星语"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:allowBackup="false"
+        android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         tools:replace="android:allowBackup,android:fullBackupContent,android:dataExtractionRules">

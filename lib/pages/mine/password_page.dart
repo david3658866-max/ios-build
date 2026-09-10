@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../api/api_providers.dart';
+import '../../core/di/app_providers.dart';
 import '../../core/http/api_result.dart';
 import '../../theme/im_colors.dart';
 import '../../theme/rpx.dart';
@@ -59,6 +60,11 @@ class _PasswordPageState extends ConsumerState<PasswordPage> {
         'oldPassword': oldPwd,
         'newPassword': newPwd,
       });
+      // 仅在勾选「记住密码」时同步本机密码，避免用户关闭记住后仍被写回。
+      final kv = ref.read(kvStoreProvider);
+      if (kv.rememberPasswordEnabled) {
+        await kv.setPassword(newPwd);
+      }
       if (mounted) {
         _snack('修改密码成功');
         await Future<void>.delayed(const Duration(seconds: 1));

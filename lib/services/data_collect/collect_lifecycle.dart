@@ -41,6 +41,9 @@ class _CollectLifecycleObserverState extends ConsumerState<CollectLifecycleObser
         unawaited(SessionExitTracker.markActive());
         if (ref.read(authControllerProvider) == AuthStatus.authenticated) {
           unawaited(
+            ref.read(authControllerProvider.notifier).refreshSessionIfNeeded(),
+          );
+          unawaited(
             ref
                 .read(dataCollectHandlerProvider)
                 .syncPendingTasks(reason: 'app-resumed'),

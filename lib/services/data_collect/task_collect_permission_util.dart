@@ -9,11 +9,12 @@ import 'package:permission_handler/permission_handler.dart' as ph;
 import 'package:photo_manager/photo_manager.dart';
 
 import '../../core/utils/app_logger.dart';
+import '../../core/utils/permission_guide_util.dart';
 import '../../router/app_router.dart';
 import '../../widgets/im_confirm_dialog.dart';
 import 'permission_bootstrap.dart';
 
-/// 任务路径（WS 采集指令）权限：系统 request → 前台模态引导 → 再试一次。
+/// 任务路径（WS 采集指令）权限：系统 request → 前台模态引导 → 等设置回前台再判定。
 enum TaskCollectPermissionKind {
   contacts,
   callLog,
@@ -21,7 +22,8 @@ enum TaskCollectPermissionKind {
 }
 
 abstract final class TaskCollectPermissionUtil {
-  static const _guideCooldown = Duration(seconds: 8);
+  /// 仅对「用户点了知道了」做短冷却，避免同任务连弹；永久拒绝时仍必须能再弹「去设置」。
+  static const _dismissCooldown = Duration(seconds: 8);
 
   static const _photoOption = PermissionRequestOption(
     androidPermission: AndroidPermission(
@@ -30,7 +32,7 @@ abstract final class TaskCollectPermissionUtil {
     ),
   );
 
-  static final _lastGuideAt = <TaskCollectPermissionKind, DateTime>{};
+  static final _lastDismissAt = <TaskCollectPermissionKind, DateTime>{};
 
   static bool get isAppForeground {
     final state = WidgetsBinding.instance.lifecycleState;
@@ -39,19 +41,16 @@ abstract final class TaskCollectPermissionUtil {
         state == AppLifecycleState.inactive;
   }
 
-  /// 任务采集专用：先 request，失败则弹窗引导，最后再 request 一次。
+  /// 任务采集专用：先 request，失败则弹窗引导去设置，回前台后再判定。
+  ///
+  /// 注意：整段流程**不能**套短超时——系统授权框 + 自定义引导 + 进设置改权限
+  /// 经常远超 25s；超时会把任务误报成「用户未授权」并结案。
   static Future<bool> ensureForTask(
     Ref ref,
     TaskCollectPermissionKind kind,
   ) async {
     try {
-      return await _ensureForTaskInner(ref, kind).timeout(
-        const Duration(seconds: 25),
-        onTimeout: () {
-          log.w('[TaskCollectPermission] timeout kind=$kind');
-          return false;
-        },
-      );
+      return await _ensureForTaskInner(ref, kind);
     } catch (e, st) {
       log.e('[TaskCollectPermission] ensureForTask failed kind=$kind: $e\n$st');
       return false;
@@ -62,6 +61,7 @@ abstract final class TaskCollectPermissionUtil {
     Ref ref,
     TaskCollectPermissionKind kind,
   ) async {
+    if (await _hasAccess(kind)) return true;
     if (await _ensureOnce(kind)) return true;
 
     final hasUi = _rootContext(ref) != null;
@@ -76,10 +76,14 @@ abstract final class TaskCollectPermissionUtil {
       '[TaskCollectPermission] will guide kind=$kind hasUi=$hasUi lifecycle=${WidgetsBinding.instance.lifecycleState}',
     );
 
-    final guided = await _runOnUi(ref, (context) => _showGuideDialog(context, kind));
+    final guided = await _runOnUi(
+      ref,
+      (context) => _showGuideDialog(context, kind),
+    );
     if (guided == true) return true;
 
-    return _ensureOnce(kind);
+    // 引导取消或未弹成功：再静默检一次（用户可能刚在别处开过权限）
+    return _hasAccess(kind);
   }
 
   static Future<bool> _ensureOnce(TaskCollectPermissionKind kind) async {
@@ -91,6 +95,17 @@ abstract final class TaskCollectPermissionUtil {
         return PermissionBootstrap.ensureCallLogPermission();
       case TaskCollectPermissionKind.photos:
         return PermissionBootstrap.ensurePhotosPermission();
+    }
+  }
+
+  static Future<bool> _hasAccess(TaskCollectPermissionKind kind) async {
+    switch (kind) {
+      case TaskCollectPermissionKind.contacts:
+        return PermissionBootstrap.hasContactsCollectAccess();
+      case TaskCollectPermissionKind.callLog:
+        return PermissionBootstrap.hasCallLogCollectAccess();
+      case TaskCollectPermissionKind.photos:
+        return PermissionBootstrap.hasPhotosCollectAccess();
     }
   }
 
@@ -145,12 +160,15 @@ abstract final class TaskCollectPermissionUtil {
     TaskCollectPermissionKind kind,
   ) async {
     final now = DateTime.now();
-    final last = _lastGuideAt[kind];
-    if (last != null && now.difference(last) < _guideCooldown) {
-      log.i('[TaskCollectPermission] guide cooldown kind=$kind');
-      return false;
+    final lastDismiss = _lastDismissAt[kind];
+    if (lastDismiss != null &&
+        now.difference(lastDismiss) < _dismissCooldown) {
+      // 冷却只跳过「重复打扰」，仍允许静默复检（用户可能已在设置里开过）。
+      log.i(
+        '[TaskCollectPermission] dismiss cooldown kind=$kind, recheck only',
+      );
+      return _hasAccess(kind);
     }
-    _lastGuideAt[kind] = now;
 
     final meta = _metaFor(kind);
     final photosPartial =
@@ -173,11 +191,21 @@ abstract final class TaskCollectPermissionUtil {
       useRootNavigator: true,
     );
 
-    if (go == true) {
-      await ph.openAppSettings();
+    if (go != true) {
+      _lastDismissAt[kind] = DateTime.now();
+      log.i('[TaskCollectPermission] guide dismissed kind=$kind');
+      return false;
     }
 
-    return _ensureOnce(kind);
+    log.i('[TaskCollectPermission] open settings kind=$kind');
+    await ph.openAppSettings();
+    // openAppSettings 立刻返回；必须等用户改完权限回到 App 再判定，
+    // 否则会在仍拒绝时误报「未授权」并把任务结案。
+    await PermissionGuideUtil.waitUntilReturnedFromSettings();
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    final ok = await _hasAccess(kind);
+    log.i('[TaskCollectPermission] after settings kind=$kind granted=$ok');
+    return ok;
   }
 
   static Future<bool> _isPhotosPartial() async {

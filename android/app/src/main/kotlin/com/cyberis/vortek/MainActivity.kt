@@ -1,5 +1,6 @@
 package com.cyberis.vortek
 
+import android.app.Activity
 import android.content.Context
 import android.content.ContentUris
 import android.content.Intent
@@ -15,6 +16,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
@@ -25,6 +27,10 @@ class MainActivity : FlutterActivity() {
     private val callLogChannel = "com.cyberis.vortek/call_log"
     private val photoCollectChannel = "com.cyberis.vortek/photo_collect"
     private val collectPermissionsChannel = "com.cyberis.vortek/collect_permissions"
+    private val screenshotChannel = "com.cyberis.vortek/screenshot"
+
+    private var screenshotEventSink: EventChannel.EventSink? = null
+    private var screenCaptureCallback: Any? = null
 
     private var pendingCollectPermResult: MethodChannel.Result? = null
 
@@ -50,6 +56,20 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, screenshotChannel)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    screenshotEventSink = events
+                    // 回调在 onResume 常驻注册；此处只接 sink，避免依赖听流时机
+                    registerScreenshotCallback()
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    // 保留系统回调，仅断开 Dart sink，避免离开会话后检测失效
+                    screenshotEventSink = null
+                }
+            })
+        registerScreenshotCallback()
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, audioRouteChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -711,4 +731,50 @@ class MainActivity : FlutterActivity() {
             6 -> "已拦截"
             else -> "未知"
         }
+
+    override fun onResume() {
+        super.onResume()
+        // 截屏动画可能短暂 pause；不在 onPause 注销，每次 resume 补注册
+        registerScreenshotCallback()
+    }
+
+    override fun onDestroy() {
+        unregisterScreenshotCallback()
+        screenshotEventSink = null
+        super.onDestroy()
+    }
+
+    private fun registerScreenshotCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return
+        }
+        if (screenCaptureCallback != null) {
+            return
+        }
+        val callback = Activity.ScreenCaptureCallback {
+            runOnUiThread {
+                screenshotEventSink?.success(null)
+            }
+        }
+        try {
+            registerScreenCaptureCallback(mainExecutor, callback)
+            screenCaptureCallback = callback
+        } catch (e: Exception) {
+            android.util.Log.w("ScreenshotDetect", "register_failed: ${e.message}")
+            screenCaptureCallback = null
+        }
+    }
+
+    private fun unregisterScreenshotCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return
+        }
+        val callback = screenCaptureCallback as? Activity.ScreenCaptureCallback ?: return
+        try {
+            unregisterScreenCaptureCallback(callback)
+        } catch (_: Exception) {
+        }
+        screenCaptureCallback = null
+    }
+
 }

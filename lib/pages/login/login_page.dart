@@ -34,6 +34,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   final _pwdFocus = FocusNode();
   bool _obscure = true;
   bool _submitting = false;
+  /// 默认勾选，与 KvStore 缺省一致。
+  bool _rememberPassword = true;
 
   @override
   void initState() {
@@ -43,10 +45,16 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       await ref.read(configStoreProvider.notifier).loadConfig();
       if (!mounted) return;
       final kv = ref.read(kvStoreProvider);
+      final remember = kv.rememberPasswordEnabled;
       if (_phoneCtrl.text.isEmpty) {
         _phoneCtrl.text = kv.loginPhone ?? '';
       }
-      // 不再回填明文密码（安全：凭证不落 Hive）。
+      if (remember && _pwdCtrl.text.isEmpty) {
+        _pwdCtrl.text = kv.savedPassword ?? '';
+      }
+      if (mounted) {
+        setState(() => _rememberPassword = remember);
+      }
     });
   }
 
@@ -105,7 +113,14 @@ class _LoginPageState extends ConsumerState<LoginPage> {
           ),
           password: password,
           totpCode: totpCode,
+          rememberPassword: _rememberPassword,
         );
+  }
+
+  Future<void> _onRememberChanged(bool? value) async {
+    final enabled = value ?? true;
+    setState(() => _rememberPassword = enabled);
+    await ref.read(kvStoreProvider).setRememberPasswordEnabled(enabled);
   }
 
   Future<void> _handleTotpRequired({
@@ -366,6 +381,44 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                     size: rpx(context, 36),
                     color: const Color(0xFF9CA3AF),
                   ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.only(
+                top: rpx(context, 20),
+                left: rpx(context, 4),
+              ),
+              child: InkWell(
+                onTap: _submitting
+                    ? null
+                    : () => _onRememberChanged(!_rememberPassword),
+                borderRadius: BorderRadius.circular(rpx(context, 8)),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: rpx(context, 40),
+                      height: rpx(context, 40),
+                      child: Checkbox(
+                        key: const Key('login_remember_password'),
+                        value: _rememberPassword,
+                        onChanged: _submitting ? null : _onRememberChanged,
+                        activeColor: ImColors.accent,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                    SizedBox(width: rpx(context, 8)),
+                    Text(
+                      '记住密码',
+                      style: TextStyle(
+                        fontSize: rpx(context, 28),
+                        color: ImColors.textLight,
+                        height: 1.2,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),

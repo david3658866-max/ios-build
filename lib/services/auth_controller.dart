@@ -104,9 +104,14 @@ class AuthController extends Notifier<AuthStatus> {
     try {
       await _bootstrapImpl().timeout(const Duration(seconds: 10));
     } on TimeoutException {
-      log.w('[Auth] bootstrap 总超时，转登录');
-      state = AuthStatus.unauthenticated;
-      unawaited(_clearSession());
+      if (_hasLocalSession()) {
+        log.w('[Auth] bootstrap 总超时，使用缓存会话继续');
+        _enterAuthenticatedFromCache(backgroundRefresh: true);
+      } else {
+        log.w('[Auth] bootstrap 总超时，转登录');
+        state = AuthStatus.unauthenticated;
+        unawaited(_clearSession());
+      }
     } finally {
       _bootstrapRunning = false;
     }
@@ -116,6 +121,81 @@ class AuthController extends Notifier<AuthStatus> {
 
   static const _sessionTimeout = Duration(seconds: 6);
   static const _startupDeferredDelay = Duration(milliseconds: 600);
+  static const _refreshRetryDelay = Duration(seconds: 30);
+  static const _resumeRefreshMinInterval = Duration(hours: 12);
+
+  DateTime? _lastResumeRefreshAt;
+
+  bool _hasLocalSession() =>
+      ref.read(kvStoreProvider).getLoginInfo() != null;
+
+  void _enterAuthenticatedFromCache({required bool backgroundRefresh}) {
+    if (!ref.mounted) return;
+    state = AuthStatus.authenticated;
+    ref.read(configStoreProvider.notifier).setAppInit(true);
+    if (backgroundRefresh) {
+      unawaited(_finishBootstrapInBackground());
+    } else {
+      _afterAuthed();
+    }
+  }
+
+  Future<void> _handleRefreshResult(
+    RefreshSessionResult result, {
+    required String trigger,
+  }) async {
+    if (!ref.mounted) return;
+    if (result.shouldKeepSession) {
+      _afterAuthed();
+      unawaited(_loadSelfInBackground());
+      if (result == RefreshSessionResult.transientFail) {
+        log.w('[Auth] refresh transient fail ($trigger), keep cached session');
+        unawaited(_scheduleRefreshRetry());
+      }
+      return;
+    }
+    log.w('[Auth] refresh auth invalid ($trigger), logout');
+    state = AuthStatus.unauthenticated;
+    unawaited(_clearSession());
+  }
+
+  Future<void> _scheduleRefreshRetry() async {
+    await Future<void>.delayed(_refreshRetryDelay);
+    if (!ref.mounted || state != AuthStatus.authenticated) return;
+    try {
+      final result = await ref
+          .read(dioClientProvider)
+          .refreshSessionResult()
+          .timeout(_sessionTimeout);
+      if (!ref.mounted) return;
+      if (result == RefreshSessionResult.authInvalid) {
+        handleSessionExpired();
+      }
+    } catch (_) {}
+  }
+
+  /// 回前台时静默续期（12h 内不重复）。
+  Future<void> refreshSessionIfNeeded() async {
+    if (state != AuthStatus.authenticated) return;
+    final now = DateTime.now();
+    if (_lastResumeRefreshAt != null &&
+        now.difference(_lastResumeRefreshAt!) < _resumeRefreshMinInterval) {
+      return;
+    }
+    _lastResumeRefreshAt = now;
+    try {
+      final result = await ref
+          .read(dioClientProvider)
+          .refreshSessionResult()
+          .timeout(_sessionTimeout);
+      if (!ref.mounted) return;
+      if (result == RefreshSessionResult.authInvalid) {
+        handleSessionExpired();
+      }
+    } on TimeoutException {
+      // 超时保留会话
+    } catch (_) {}
+  }
 
   /// 闪屏阶段预探线路（首次 / 非首次 / 已登录共用）；超时也放行。
   Future<void> _awaitSplashLineWarmup(Future<bool> warmup) async {
@@ -159,33 +239,49 @@ class AuthController extends Notifier<AuthStatus> {
     }
 
     try {
-      final refreshed = await Future.wait<bool>([
-        ref
-            .read(dioClientProvider)
-            .refreshSession()
-            .timeout(_sessionTimeout),
-        _awaitSplashLineWarmup(warmup).then((_) => true),
+      final refreshed = await Future.wait<RefreshSessionResult>([
+        ref.read(dioClientProvider).refreshSessionResult().timeout(_sessionTimeout),
+        _awaitSplashLineWarmup(warmup).then((_) => RefreshSessionResult.ok),
       ]).then((list) => list.first);
-      if (!refreshed) {
-        state = AuthStatus.unauthenticated;
-        unawaited(_clearSession());
+      if (refreshed.shouldKeepSession) {
+        if (refreshed.isOk) {
+          await ref
+              .read(userStoreProvider.notifier)
+              .loadSelf()
+              .timeout(_sessionTimeout);
+          _afterAuthed();
+          state = AuthStatus.authenticated;
+          log.i('[Smoke] bootstrap done -> main (splash warmed)');
+          return;
+        }
+        log.w('[Auth] bootstrap refresh transient, enter with cached token');
+        _enterAuthenticatedFromCache(backgroundRefresh: false);
+        unawaited(_loadSelfInBackground());
+        unawaited(_scheduleRefreshRetry());
         return;
       }
-      await ref
-          .read(userStoreProvider.notifier)
-          .loadSelf()
-          .timeout(_sessionTimeout);
-      _afterAuthed();
-      state = AuthStatus.authenticated;
-      log.i('[Smoke] bootstrap done -> main (splash warmed)');
+      state = AuthStatus.unauthenticated;
+      unawaited(_clearSession());
     } on TimeoutException {
-      log.w('[Auth] bootstrap 超时，转登录');
-      state = AuthStatus.unauthenticated;
-      unawaited(_clearSession());
+      if (_hasLocalSession()) {
+        log.w('[Auth] bootstrap 超时，使用缓存会话继续');
+        _enterAuthenticatedFromCache(backgroundRefresh: false);
+        unawaited(_scheduleRefreshRetry());
+      } else {
+        log.w('[Auth] bootstrap 超时，转登录');
+        state = AuthStatus.unauthenticated;
+        unawaited(_clearSession());
+      }
     } catch (e) {
-      log.w('[Auth] bootstrap 失败，转登录: $e');
-      state = AuthStatus.unauthenticated;
-      unawaited(_clearSession());
+      if (_hasLocalSession()) {
+        log.w('[Auth] bootstrap failed, keep cached session: $e');
+        _enterAuthenticatedFromCache(backgroundRefresh: false);
+        unawaited(_scheduleRefreshRetry());
+      } else {
+        log.w('[Auth] bootstrap 失败，转登录: $e');
+        state = AuthStatus.unauthenticated;
+        unawaited(_clearSession());
+      }
     }
   }
 
@@ -194,27 +290,28 @@ class AuthController extends Notifier<AuthStatus> {
     try {
       final refreshed = await ref
           .read(dioClientProvider)
-          .refreshSession()
+          .refreshSessionResult()
           .timeout(_sessionTimeout);
-      if (!ref.mounted) return;
-      if (!refreshed) {
-        state = AuthStatus.unauthenticated;
-        unawaited(_clearSession());
-        return;
-      }
-      _afterAuthed();
-      unawaited(_loadSelfInBackground());
-      // 线路已在闪屏阶段预探；此处不再延后单线探活。
+      await _handleRefreshResult(refreshed, trigger: 'background_bootstrap');
     } on TimeoutException {
       log.w('[Auth] refresh 超时，使用缓存会话继续');
       if (!ref.mounted) return;
       _afterAuthed();
       unawaited(_loadSelfInBackground());
+      unawaited(_scheduleRefreshRetry());
     } catch (e) {
-      log.w('[Auth] background bootstrap failed: $e');
-      if (!ref.mounted) return;
-      state = AuthStatus.unauthenticated;
-      unawaited(_clearSession());
+      if (_hasLocalSession()) {
+        log.w('[Auth] background bootstrap failed, keep session: $e');
+        if (!ref.mounted) return;
+        _afterAuthed();
+        unawaited(_loadSelfInBackground());
+        unawaited(_scheduleRefreshRetry());
+      } else {
+        log.w('[Auth] background bootstrap failed: $e');
+        if (!ref.mounted) return;
+        state = AuthStatus.unauthenticated;
+        unawaited(_clearSession());
+      }
     }
   }
 
@@ -234,6 +331,7 @@ class AuthController extends Notifier<AuthStatus> {
     required String userName,
     required String password,
     String? totpCode,
+    bool rememberPassword = true,
   }) async {
     await _unloadStores();
 
@@ -274,8 +372,18 @@ class AuthController extends Notifier<AuthStatus> {
         await kv.setDevId(info.deviceId!);
       }
       await kv.setLoginInfo(info);
-      await kv.setLoginPhone(userName);
-      await kv.clearStoredPassword();
+      if (rememberPassword) {
+        await kv.rememberLoginCredentials(
+          phone: userName,
+          password: password,
+        );
+      } else {
+        final phone = userName.trim();
+        if (phone.isNotEmpty) {
+          await kv.setLoginPhone(phone);
+        }
+        await kv.setRememberPasswordEnabled(false);
+      }
       await ref.read(lineEventQueueProvider).record(
             eventType: 'auth_result',
             triggerSource: 'login',
@@ -333,7 +441,12 @@ class AuthController extends Notifier<AuthStatus> {
             apiPath: '/register',
           );
       unawaited(ref.read(lineEventQueueProvider).flush());
-      await loginWithPassword(userName: phone, password: password);
+      final remember = ref.read(kvStoreProvider).rememberPasswordEnabled;
+      await loginWithPassword(
+        userName: phone,
+        password: password,
+        rememberPassword: remember,
+      );
     } catch (e) {
       await ref.read(lineEventQueueProvider).record(
             eventType: 'auth_result',
@@ -425,6 +538,7 @@ class AuthController extends Notifier<AuthStatus> {
     ref.read(wsManagerProvider).close();
     final kv = ref.read(kvStoreProvider);
     await kv.clearLoginInfo();
+    // 保留手机号/密码回填，方便再次登录。
     await kv.clearStoredPassword();
     await _purgeLocalStores();
     ref.read(configStoreProvider.notifier).setAppInit(false);
@@ -442,7 +556,7 @@ class AuthController extends Notifier<AuthStatus> {
     ref.read(wsManagerProvider).close();
     ref.read(configStoreProvider.notifier).setAppInit(false);
     unawaited(ref.read(kvStoreProvider).clearLoginInfo());
-    unawaited(ref.read(kvStoreProvider).clearStoredPassword());
+    // 会话过期不清记住的手机号/密码，仅清 token。
     ref.read(userStoreProvider.notifier).clear();
     ref.invalidate(friendStoreProvider);
     ref.invalidate(groupStoreProvider);
@@ -487,7 +601,7 @@ class AuthController extends Notifier<AuthStatus> {
     _listenConnectivity();
     _dispatcher = ref.read(messageDispatcherProvider);
     _dispatcher!.start();
-    _connectWs();
+    unawaited(_connectWsAfterRefresh());
     _scheduleDeferredStartupTask(() async {
       await ref
           .read(dataCollectHandlerProvider)
@@ -537,6 +651,24 @@ class AuthController extends Notifier<AuthStatus> {
         await ref.read(messageDispatcherProvider).flushBufferedMessages();
       }
     }
+  }
+
+  Future<void> _connectWsAfterRefresh() async {
+    if (state != AuthStatus.authenticated) return;
+    try {
+      final result = await ref
+          .read(dioClientProvider)
+          .refreshSessionResult()
+          .timeout(const Duration(seconds: 3));
+      if (!ref.mounted) return;
+      if (result == RefreshSessionResult.authInvalid) {
+        handleSessionExpired();
+        return;
+      }
+    } on TimeoutException {
+      // 保留旧 token 连 WS
+    } catch (_) {}
+    _connectWs();
   }
 
   void _connectWs() {
@@ -652,7 +784,7 @@ class AuthController extends Notifier<AuthStatus> {
     });
   }
 
-  /// 对齐 uniapp reconnectWs：先 loadUser，再用当前线路地址重连 WS。
+  /// 对齐 uniapp reconnectWs：先 refresh/loadUser，再用当前线路地址重连 WS。
   Future<void> _reconnectAfterNetwork() async {
     final ws = ref.read(wsManagerProvider);
     if (ws.isConnected ||
@@ -661,15 +793,22 @@ class AuthController extends Notifier<AuthStatus> {
       return;
     }
     try {
+      final refresh = await ref
+          .read(dioClientProvider)
+          .refreshSessionResult()
+          .timeout(const Duration(seconds: 3));
+      if (!ref.mounted) return;
+      if (refresh == RefreshSessionResult.authInvalid) {
+        handleSessionExpired();
+        return;
+      }
+    } on TimeoutException {
+      // 继续用缓存 token
+    } catch (_) {}
+    try {
       await ref.read(userStoreProvider.notifier).loadSelf();
     } catch (e) {
       log.w('[Auth] loadSelf before reconnect failed: $e');
-      Future.delayed(const Duration(seconds: 5), () {
-        if (ref.mounted && state == AuthStatus.authenticated) {
-          unawaited(_reconnectAfterNetwork());
-        }
-      });
-      return;
     }
     final kv = ref.read(kvStoreProvider);
     final token = kv.accessToken;
@@ -706,7 +845,7 @@ class AuthController extends Notifier<AuthStatus> {
   void _onWsEvent(WsEvent e) {
     if (e.cmd == CmdType.forceLogout) {
       log.w('[Auth] 异地登录，被强制下线');
-      unawaited(logout());
+      unawaited(forceExit('您的账号已在其他设备登录'));
     }
   }
 }

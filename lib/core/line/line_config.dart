@@ -50,7 +50,7 @@ const String kLineStorageKey = 'app_line_id';
 const kAppEnv = String.fromEnvironment('APP_ENV', defaultValue: 'prod');
 
 /// Bump when package builtin seeds change so cold clients re-pull /line/config.
-const kLineConfigVersion = '2026-08-19-prod-tiered';
+const kLineConfigVersion = '2026-08-21-prod-dl-cn';
 
 /// 1 级主线路。
 const Set<String> kTier1LineIds = {'line1'};
@@ -198,7 +198,8 @@ const List<(String, String)> _kProdLineHostSeeds = [
   ('line34', 'oak.scnjrm.com'),
   ('line35', 'sage.dvdda.com'),
   ('line36', 'qcz0.wansuxinxi.site'),
-  ('line37', 'znqw.panjimaoxian.site'),
+  // line37 原 znqw 已改为国内下载页，改用 krtx 作兜底 API
+  ('line37', 'krtx.panjimaoxian.site'),
 ];
 
 LineConfig _testBuiltin({

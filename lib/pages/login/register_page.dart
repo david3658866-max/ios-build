@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/di/app_providers.dart';
 import '../../core/utils/auth_form_util.dart';
 import '../../core/http/api_result.dart';
 import '../../router/app_router.dart';
@@ -40,6 +41,13 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ref.read(configStoreProvider.notifier).loadConfig();
+      final kv = ref.read(kvStoreProvider);
+      if (_phoneCtrl.text.isEmpty) {
+        _phoneCtrl.text = kv.loginPhone ?? '';
+      }
+      if (kv.rememberPasswordEnabled && _pwdCtrl.text.isEmpty) {
+        _pwdCtrl.text = kv.savedPassword ?? '';
+      }
     });
   }
 

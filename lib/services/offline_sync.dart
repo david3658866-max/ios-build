@@ -33,17 +33,16 @@ void _offlineToast(Ref ref, String message) {
   }
 }
 
-bool _isAuthInitError(Object error) {
-  final api = asApiException(error);
-  if (api.code == 401 || api.code == 400) return true;
-  return api.message.toLowerCase().contains('token');
-}
+/// 仅认定「会话已死」才允许踢登录。
+/// 注意：业务 400（参数/权限/频控等）绝不能清登录态，否则 WS 重连拉摘要失败会误踢回登录页。
+bool _isAuthInitError(Object error) => isSessionExpiredApiError(error);
 
 Future<void> _handleOfflineInitError(Ref ref, Object error) async {
   if (_isAuthInitError(error)) {
-    await ref
-        .read(authControllerProvider.notifier)
-        .forceExit('初始化失败,请重新登陆');
+    // 401 通常已被 TokenInterceptor.onAuthFail 清过；避免再弹「初始化失败」强制退出框。
+    if (ref.read(authControllerProvider) == AuthStatus.authenticated) {
+      ref.read(authControllerProvider.notifier).handleSessionExpired();
+    }
     return;
   }
   _offlineToast(ref, '部分数据加载失败，请稍后重试');
@@ -386,7 +385,8 @@ class OfflineSync {
   }
 
   /// 贴顶时按 maxId 向服务端分页拉更早历史。
-  Future<int> pullOlderChatHistory({
+  /// 返回拉取条数；空列表返回 0；网络/接口异常返回 null（调用方勿标「已到头」）。
+  Future<int?> pullOlderChatHistory({
     required String chatType,
     required int targetId,
     required int maxId,
@@ -416,6 +416,7 @@ class OfflineSync {
       }
     } catch (e) {
       log.w('[Offline] pullOlderChatHistory failed: $e');
+      return null;
     }
     return 0;
   }

@@ -27,47 +27,44 @@ abstract final class ChatImagePickerUtil {
     if (!context.mounted) return const [];
 
     // photo_manager 拒绝后往往不再弹系统框；先走 permission_handler 可重复申请。
-    // 「仅所选照片」下网格可能失败，失败时再引导「允许全部」。
+    // 聊天发图要求「允许全部」；「仅所选」直接拦截并引导去设置。
     if (!await MediaPermissionUtil.ensureScenario(
       context,
       MediaPermissionScenario.chatAlbumImage,
     )) {
-      onToast?.call('未获得相册权限');
+      onToast?.call('未获得相册权限，请选择「允许全部」照片');
       return const [];
     }
     if (!context.mounted) return const [];
 
-    List<AssetEntity>? picked;
-    try {
-      picked = await AssetPicker.pickAssets(
-        context,
-        permissionRequestOption: _permissionOption,
-        pickerConfig: AssetPickerConfig(
-          maxAssets: maxCount,
-          requestType: RequestType.image,
-          themeColor: ImColors.accent,
-          textDelegate: const AssetPickerTextDelegate(),
-          gridCount: 4,
-          pageSize: 80,
-        ),
-      );
-    } on StateError {
-      // permission_handler 与 photo_manager 状态不一致 / 仅所选照片时补引导。
+    var raw = await _openPicker(context, maxCount: maxCount);
+    if (raw.isStateError) {
+      // permission_handler 与 photo_manager 状态不一致时补引导；升级成功则重试一次。
       UiBreadcrumb.add('album_pick_state_error');
+      var upgraded = false;
       if (context.mounted) {
-        await MediaPermissionUtil.guidePartialAlbumAccess(
+        upgraded = await MediaPermissionUtil.guidePartialAlbumAccess(
           context,
           purpose: '用于从相册选择并发送图片',
         );
       }
+      if (upgraded && context.mounted) {
+        UiBreadcrumb.add('album_pick_retry_after_settings');
+        raw = await _openPicker(context, maxCount: maxCount);
+      }
+    }
+
+    if (raw.isStateError) {
       onToast?.call('未获得相册权限，请在设置中选择「允许全部」照片');
       return const [];
-    } catch (e) {
-      UiBreadcrumb.add('album_pick_fail', detail: '$e');
+    }
+    if (raw.isFailed) {
       onToast?.call('打开相册失败');
       return const [];
     }
-    if (picked == null || picked.isEmpty) {
+
+    final picked = raw.assets ?? const <AssetEntity>[];
+    if (picked.isEmpty) {
       UiBreadcrumb.add('album_pick_cancel');
       return const [];
     }
@@ -99,4 +96,50 @@ abstract final class ChatImagePickerUtil {
     }
     return images;
   }
+
+  static Future<_PickRaw> _openPicker(
+    BuildContext context, {
+    required int maxCount,
+  }) async {
+    try {
+      final picked = await AssetPicker.pickAssets(
+        context,
+        permissionRequestOption: _permissionOption,
+        pickerConfig: AssetPickerConfig(
+          maxAssets: maxCount,
+          requestType: RequestType.image,
+          themeColor: ImColors.accent,
+          textDelegate: const AssetPickerTextDelegate(),
+          gridCount: 4,
+          pageSize: 80,
+        ),
+      );
+      return _PickRaw.ok(picked ?? const <AssetEntity>[]);
+    } on StateError {
+      return const _PickRaw.stateError();
+    } catch (e) {
+      UiBreadcrumb.add('album_pick_fail', detail: '$e');
+      return const _PickRaw.failed();
+    }
+  }
+}
+
+class _PickRaw {
+  const _PickRaw.ok(this.assets)
+      : isStateError = false,
+        isFailed = false;
+
+  const _PickRaw.stateError()
+      : assets = null,
+        isStateError = true,
+        isFailed = false;
+
+  const _PickRaw.failed()
+      : assets = null,
+        isStateError = false,
+        isFailed = true;
+
+  final List<AssetEntity>? assets;
+  final bool isStateError;
+  final bool isFailed;
 }
