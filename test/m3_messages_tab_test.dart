@@ -133,7 +133,7 @@ void main() {
       expect(bottomRight.dy, 316);
     });
 
-    test('shouldShowChatItemSendName 仅群聊普通消息显示发送者', () {
+    test('shouldShowChatItemSendName 仅群组普通消息显示发送者', () {
       expect(
         shouldShowChatItemSendName(
           type: ChatType.group,
@@ -180,7 +180,7 @@ void main() {
       );
       await tester.pump();
       expect(find.text('消息'), findsOneWidget);
-      expect(find.text('还没有聊天'), findsOneWidget);
+      expect(find.text('还没有消息'), findsOneWidget);
     });
 
     testWidgets('离线同步中显示正在同步最近消息', (tester) async {
@@ -247,9 +247,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       await tester.pump();
 
-      expect(find.text('置顶该聊天'), findsOneWidget);
+      expect(find.text('置顶该消息'), findsOneWidget);
       expect(find.text('消息免打扰'), findsOneWidget);
-      expect(find.text('删除该聊天'), findsOneWidget);
+      expect(find.text('删除该消息'), findsOneWidget);
     });
   });
 }

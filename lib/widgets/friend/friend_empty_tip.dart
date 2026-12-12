@@ -57,7 +57,7 @@ class FriendEmptyTip extends StatelessWidget {
               ),
               SizedBox(height: rpx(context, 20)),
               Text(
-                '添加好友，开始精彩的聊天之旅',
+                '添加好友，把朋友聚过来',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: rpx(context, 28),

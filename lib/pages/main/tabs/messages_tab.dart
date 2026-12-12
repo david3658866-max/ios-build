@@ -74,7 +74,7 @@ class _MessagesTabState extends ConsumerState<MessagesTab> {
     ),
     ImDropDownMenuItem(
       key: 'CREATE_GROUP',
-      name: '创建群聊',
+      name: '创建群组',
       icon: ImIcons.createGroup,
     ),
     ImDropDownMenuItem(key: 'SCAN', name: '扫 一 扫', icon: ImIcons.scan),
@@ -273,8 +273,8 @@ class _MessagesTabState extends ConsumerState<MessagesTab> {
       context,
       anchor: anchor,
       items: [
-        ImLongPressMenuItem(key: 'DELETE', name: '删除该聊天', danger: true),
-        ImLongPressMenuItem(key: 'TOP', name: chat.isTop ? '取消置顶' : '置顶该聊天'),
+        ImLongPressMenuItem(key: 'DELETE', name: '删除该消息', danger: true),
+        ImLongPressMenuItem(key: 'TOP', name: chat.isTop ? '取消置顶' : '置顶该消息'),
         ImLongPressMenuItem(key: 'DND', name: chat.isDnd ? '新消息提醒' : '消息免打扰'),
       ],
     );
@@ -293,7 +293,7 @@ class _MessagesTabState extends ConsumerState<MessagesTab> {
     final ok = await showImConfirmDialog(
       context,
       title: '确认删除',
-      content: "确认删除'${chat.showName ?? ''}'的聊天记录?",
+      content: "确认删除'${chat.showName ?? ''}'的消息记录?",
       confirmText: '确认',
     );
     if (ok != true) return;
@@ -609,15 +609,15 @@ class _EmptyChatTip extends StatelessWidget {
                     ),
                   ],
                 ),
-                child: ImIcon(
-                  ImIcons.chat,
+                child: Icon(
+                  Icons.star_rounded,
                   size: rpx(context, 60),
                   color: ImColors.textLighter,
                 ),
               ),
               SizedBox(height: rpx(context, 40)),
               Text(
-                '还没有聊天',
+                '还没有消息',
                 style: TextStyle(
                   fontSize: rpx(context, 34),
                   fontWeight: FontWeight.w500,
@@ -626,7 +626,7 @@ class _EmptyChatTip extends StatelessWidget {
               ),
               SizedBox(height: rpx(context, 20)),
               Text(
-                '添加好友或创建群聊，开始精彩的对话吧',
+                '添加好友或创建一个群组',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: rpx(context, 28),

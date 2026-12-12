@@ -102,7 +102,7 @@ class _GroupSettingPageState extends ConsumerState<GroupSettingPage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : group == null
-              ? const Center(child: Text('群聊不存在'))
+              ? const Center(child: Text('群组不存在'))
               : ListView(
                   children: [
                     ImBarGroup(

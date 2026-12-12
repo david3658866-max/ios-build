@@ -1,7 +1,7 @@
 /// 应用级常量（对应 im-uniapp `.env.js` 中与平台无关的配置）。
 abstract final class AppConstants {
   /// 应用名称（页面文案统一读取）。
-  static const String appName = '细聊';
+  static const String appName = '星河';
 
   /// 客户端版本号（随登录上送 clientVersion）。后续接 package_info 后改为动态读取。
   static const String appVersion = '1.0.16';

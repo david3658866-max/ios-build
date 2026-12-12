@@ -108,7 +108,7 @@ flutter_launcher_icons:
   ios: true
   image_path: assets/image/app_icon.png
   # 自适应图标：前景为完整渐变图标，底色与图标中部一致
-  adaptive_icon_background: "#000B99"
+  adaptive_icon_background: "#010623"
   adaptive_icon_foreground: assets/image/app_icon.png
   adaptive_icon_foreground_inset: 0
   remove_alpha_ios: true
@@ -121,7 +121,7 @@ flutter_native_splash:
   android_12:
     color: "#262A8F"
     image: assets/image/app_splash_logo.png
-    icon_background_color: "#262A8F"
+    icon_background_color: "#010623"
   android: true
   ios: true
   web: false

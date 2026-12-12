@@ -176,7 +176,7 @@ class ChatDao extends DatabaseAccessor<AppDatabase> with _$ChatDaoMixin {
     if (name == null || name.trim().isEmpty) return true;
     return switch (type) {
       ChatType.private => name == '未知用户',
-      ChatType.group => name == '未知群聊',
+      ChatType.group => name == '未知群组',
       _ => false,
     };
   }
@@ -187,7 +187,7 @@ class ChatDao extends DatabaseAccessor<AppDatabase> with _$ChatDaoMixin {
     }
     return switch (s.type) {
       ChatType.private => '未知用户',
-      ChatType.group => '未知群聊',
+      ChatType.group => '未知群组',
       _ => '系统通知',
     };
   }
@@ -209,7 +209,7 @@ class ChatDao extends DatabaseAccessor<AppDatabase> with _$ChatDaoMixin {
           (existing.showName == null ||
               existing.showName!.isEmpty ||
               existing.showName == '未知用户' ||
-              existing.showName == '未知群聊');
+              existing.showName == '未知群组');
       if (needName ||
           (headImage != null && headImage.isNotEmpty) ||
           companyName != null) {
@@ -230,7 +230,7 @@ class ChatDao extends DatabaseAccessor<AppDatabase> with _$ChatDaoMixin {
         ? showName.trim()
         : switch (type) {
             ChatType.private => '未知用户',
-            ChatType.group => '未知群聊',
+            ChatType.group => '未知群组',
             _ => '系统通知',
           };
     await into(chats).insert(

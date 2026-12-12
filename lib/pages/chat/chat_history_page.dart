@@ -19,7 +19,7 @@ import '../../widgets/im_nav_bar.dart';
 import '../../widgets/im_no_data_tip.dart';
 import '../../widgets/im_search_bar.dart';
 
-/// 聊天记录搜索。对齐 chat-history.vue。
+/// 消息记录搜索。对齐 chat-history.vue。
 class ChatHistoryPage extends ConsumerStatefulWidget {
   const ChatHistoryPage({
     super.key,
@@ -146,7 +146,7 @@ class _ChatHistoryPageState extends ConsumerState<ChatHistoryPage> {
     return Scaffold(
       backgroundColor: ImColors.pageBg,
       appBar: ImNavBar(
-        title: '聊天记录',
+        title: '消息记录',
         showBack: true,
       ),
       body: Column(
@@ -154,7 +154,7 @@ class _ChatHistoryPageState extends ConsumerState<ChatHistoryPage> {
         children: [
           ImSearchBar(
             controller: _searchCtrl,
-            placeholder: '搜索聊天记录',
+            placeholder: '搜索消息记录',
             autofocus: false,
             onChanged: (v) => setState(() {
               _searchText = v;
@@ -170,7 +170,7 @@ class _ChatHistoryPageState extends ConsumerState<ChatHistoryPage> {
                         Padding(
                           padding: EdgeInsets.only(top: rpx(context, 100)),
                           child: Text(
-                            '快速搜索聊天内容',
+                            '快速搜索消息内容',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: rpx(context, 24),

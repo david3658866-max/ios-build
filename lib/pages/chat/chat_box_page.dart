@@ -81,7 +81,7 @@ enum _ChatPanelTab { none, tools, emo }
 /// 自动滚底模式：首屏 / 跟滚 / 阅读历史 / 定位中。
 enum _AutoScrollMode { initial, follow, reading, locating }
 
-/// 私聊/群聊页。M2-4：文字收发 + 时间分隔 + 上拉加载历史。
+/// 私聊/群组页。M2-4：文字收发 + 时间分隔 + 上拉加载历史。
 class ChatBoxPage extends ConsumerStatefulWidget {
   const ChatBoxPage({
     super.key,
@@ -320,7 +320,7 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
       }
 
       // 私聊不节流：需保证进入会话总能补 READED 空洞。
-      // 群聊本地不足一页时也不节流，避免残缺会话被 throttle 永久跳过。
+      // 群组本地不足一页时也不节流，避免残缺会话被 throttle 永久跳过。
       final localCount = await ref
           .read(appDatabaseProvider)
           .messageDao
@@ -424,7 +424,7 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
     }
   }
 
-  /// 进入聊天前确保本地会话存在。对齐 uniapp onLoad chatIdx 守卫（Flutter 路由为 type/id）。
+  /// 进入消息前确保本地会话存在。对齐 uniapp onLoad chatIdx 守卫（Flutter 路由为 type/id）。
   Future<bool> _ensureChatSession() async {
     if (widget.targetId <= 0) return false;
 
@@ -487,7 +487,7 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
     }
   }
 
-  /// WS 重连后增量补拉当前会话（对齐断网期间在聊天页内的消息缺口）。
+  /// WS 重连后增量补拉当前会话（对齐断网期间在消息页内的消息缺口）。
   Future<void> _onWsReconnected() async {
     await ref
         .read(offlineSyncProvider)
@@ -1177,8 +1177,8 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
   }
 
   String _navTitle(Chat? chat, bool isGroup) {
-    if (chat == null) return '聊天';
-    if (!isGroup) return chat.showName ?? '聊天';
+    if (chat == null) return '消息';
+    if (!isGroup) return chat.showName ?? '消息';
     final members = ref
         .read(groupStoreProvider.notifier)
         .membersOf(widget.targetId);
@@ -1206,10 +1206,10 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
   /// 对齐 uniapp `notAllowInputTip`。
   String? _notAllowInputTip(Group? group, bool isGroup, bool isPrivate) {
     if (isGroup && group != null) {
-      if (group.dissolve) return '群聊已解散';
-      if (group.quit) return '您已不在群聊中';
+      if (group.dissolve) return '群组已解散';
+      if (group.quit) return '您已不在群组中';
       if (group.isBanned) {
-        return '群聊已被封禁,原因:${group.reason ?? ''}';
+        return '群组已被封禁,原因:${group.reason ?? ''}';
       }
       if (group.isAllMuted && !_isGroupOwner(group) && !_isGroupManager()) {
         return '全员禁言中,只有群主和管理员发言';
@@ -1977,7 +1977,7 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
             final ok = await showImConfirmDialog(
               context,
               title: '取消置顶',
-              content: '将在当前群聊的所有成员中移除此置顶消息,确认移除?',
+              content: '将在当前群组的所有成员中移除此置顶消息,确认移除?',
               confirmText: '移除',
             );
             if (ok == true && mounted) {
@@ -2358,7 +2358,7 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
         final ok = await showImConfirmDialog(
           context,
           title: '移除置顶',
-          content: '将在当前群聊的所有成员中移除此置顶消息,确认移除?',
+          content: '将在当前群组的所有成员中移除此置顶消息,确认移除?',
           confirmText: '移除',
         );
         if (ok == true && mounted) {

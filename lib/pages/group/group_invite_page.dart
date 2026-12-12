@@ -88,7 +88,7 @@ class _GroupInvitePageState extends ConsumerState<GroupInvitePage> {
       if (group == null || !GroupPermissionUtil.isActiveGroup(group)) {
         ImFeedback.toast(
           context,
-          group?.dissolve == true ? '群聊已解散' : '您不在群聊中',
+          group?.dissolve == true ? '群组已解散' : '您不在群组中',
         );
         context.pop();
         return;
@@ -198,7 +198,7 @@ class _GroupInvitePageState extends ConsumerState<GroupInvitePage> {
       return Scaffold(
         backgroundColor: ImColors.pageBg,
         appBar: const ImNavBar(title: '邀请', showBack: true),
-        body: const Center(child: Text('群聊不存在')),
+        body: const Center(child: Text('群组不存在')),
       );
     }
 

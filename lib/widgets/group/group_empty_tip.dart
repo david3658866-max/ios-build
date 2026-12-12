@@ -4,7 +4,7 @@ import '../im_primary_button.dart';
 import '../../theme/im_colors.dart';
 import '../../theme/rpx.dart';
 
-/// 无群聊空状态。对齐 group.vue .group-tip。
+/// 无群组空状态。对齐 group.vue .group-tip。
 class GroupEmptyTip extends StatelessWidget {
   const GroupEmptyTip({
     super.key,
@@ -49,7 +49,7 @@ class GroupEmptyTip extends StatelessWidget {
               ),
               SizedBox(height: rpx(context, 40)),
               Text(
-                '还没有群聊',
+                '还没有群组',
                 style: TextStyle(
                   fontSize: rpx(context, 34),
                   fontWeight: FontWeight.w500,
@@ -58,7 +58,7 @@ class GroupEmptyTip extends StatelessWidget {
               ),
               SizedBox(height: rpx(context, 20)),
               Text(
-                '创建或加入群聊，与朋友们一起畅聊吧',
+                '创建一个群组，把朋友加进来',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: rpx(context, 24),
@@ -71,7 +71,7 @@ class GroupEmptyTip extends StatelessWidget {
                 SizedBox(
                   width: double.infinity,
                   child: ImPrimaryButton(
-                    text: '创建群聊',
+                    text: '创建群组',
                     onPressed: onCreate,
                   ),
                 ),

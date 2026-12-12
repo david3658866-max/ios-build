@@ -20,7 +20,7 @@ import '../../widgets/im_nav_bar.dart';
 import '../../widgets/im_no_data_tip.dart';
 import '../../widgets/im_search_bar.dart';
 
-/// 聊天记录 - 文件。对齐 chat-history-file.vue。
+/// 消息记录 - 文件。对齐 chat-history-file.vue。
 class ChatHistoryFilePage extends ConsumerStatefulWidget {
   const ChatHistoryFilePage({
     super.key,
@@ -137,7 +137,7 @@ class _ChatHistoryFilePageState extends ConsumerState<ChatHistoryFilePage> {
     final key = await ChatMessageMenu.show(
       context,
       items: const [
-        ChatMessageMenuItem(key: 'LOCATE_MESSAGE', label: '在聊天中定位'),
+        ChatMessageMenuItem(key: 'LOCATE_MESSAGE', label: '定位到这里'),
       ],
       anchor: anchor,
     );

@@ -32,7 +32,7 @@ void main() {
     await _pumpSeconds(tester, 8);
     await _dismissBlockingDialogs(tester);
 
-    if (find.text('群聊已解散').evaluate().isNotEmpty) {
+    if (find.text('群组已解散').evaluate().isNotEmpty) {
       // 首条是解散群：再试下一条可输入会话。
       await tester.pageBack();
       await _pumpSeconds(tester, 3);
@@ -42,8 +42,8 @@ void main() {
       await _pumpSeconds(tester, 8);
     }
 
-    if (find.text('群聊已解散').evaluate().isNotEmpty) {
-      expect(find.text('群聊已解散'), findsWidgets);
+    if (find.text('群组已解散').evaluate().isNotEmpty) {
+      expect(find.text('群组已解散'), findsWidgets);
       return;
     }
 

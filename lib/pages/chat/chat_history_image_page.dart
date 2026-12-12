@@ -18,7 +18,7 @@ import '../../widgets/image_preview_dialog.dart';
 import '../../widgets/im_nav_bar.dart';
 import '../../widgets/im_no_data_tip.dart';
 
-/// 聊天记录 - 图片与视频。对齐 chat-history-image.vue。
+/// 消息记录 - 图片与视频。对齐 chat-history-image.vue。
 class ChatHistoryImagePage extends ConsumerStatefulWidget {
   const ChatHistoryImagePage({
     super.key,
@@ -103,7 +103,7 @@ class _ChatHistoryImagePageState extends ConsumerState<ChatHistoryImagePage> {
     final key = await ChatMessageMenu.show(
       context,
       items: const [
-        ChatMessageMenuItem(key: 'LOCATE_MESSAGE', label: '在聊天中定位'),
+        ChatMessageMenuItem(key: 'LOCATE_MESSAGE', label: '定位到这里'),
       ],
       anchor: anchor,
     );

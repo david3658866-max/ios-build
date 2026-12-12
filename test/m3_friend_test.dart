@@ -145,7 +145,7 @@ void main() {
       await tester.pump();
       expect(find.text('好友'), findsOneWidget);
       expect(find.text('新的朋友'), findsOneWidget);
-      expect(find.text('我的群聊'), findsOneWidget);
+      expect(find.text('我的群组'), findsOneWidget);
     });
   });
 

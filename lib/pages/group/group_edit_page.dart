@@ -33,7 +33,7 @@ class GroupEditPage extends ConsumerStatefulWidget {
     this.groupId,
   });
 
-  /// null 表示创建群聊；非 null 表示修改群资料。
+  /// null 表示创建群组；非 null 表示修改群资料。
   final int? groupId;
 
   @override
@@ -199,13 +199,13 @@ class _GroupEditPageState extends ConsumerState<GroupEditPage> {
     if (_busy) return;
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
-      ImFeedback.toast(context, '请输入群聊名称');
+      ImFeedback.toast(context, '请输入群组名称');
       return;
     }
     if (_isCreate) {
       final remark = _remarkGroupCtrl.text.trim();
       if (remark.isEmpty) {
-        ImFeedback.toast(context, '请输入群聊备注');
+        ImFeedback.toast(context, '请输入群组备注');
         return;
       }
     }
@@ -237,7 +237,7 @@ class _GroupEditPageState extends ConsumerState<GroupEditPage> {
         store.addGroup(group);
         unawaited(store.loadMembers(group.id));
         if (!mounted) return;
-        ImFeedback.toast(context, '群聊创建成功，快邀请小伙伴进群吧');
+        ImFeedback.toast(context, '群组创建成功，快邀请小伙伴进群吧');
         await Future<void>.delayed(UiTiming.toastThenNavigate);
         if (!mounted) return;
         // 对齐 group-edit.vue：navigateTo 群资料，保留创建页在返回栈。
@@ -247,7 +247,7 @@ class _GroupEditPageState extends ConsumerState<GroupEditPage> {
         ref.read(groupStoreProvider.notifier).updateGroup(group);
         await ref.read(chatStoreProvider).syncChatFromGroup(group);
         if (!mounted) return;
-        ImFeedback.toast(context, '修改群聊信息成功');
+        ImFeedback.toast(context, '修改群组信息成功');
         await Future<void>.delayed(UiTiming.toastThenNavigate);
         if (!mounted) return;
         context.pop();
@@ -278,7 +278,7 @@ class _GroupEditPageState extends ConsumerState<GroupEditPage> {
     );
 
     return ImFormRow(
-      label: '群聊头像',
+      label: '群组头像',
       child: Align(
         alignment: Alignment.centerRight,
         child: _canManageGroup
@@ -335,7 +335,7 @@ class _GroupEditPageState extends ConsumerState<GroupEditPage> {
   @override
   Widget build(BuildContext context) {
     final user = ref.watch(userStoreProvider);
-    final title = _isCreate ? '创建群聊' : '修改群资料';
+    final title = _isCreate ? '创建群组' : '修改群资料';
     final displayName = _nameCtrl.text.isNotEmpty
         ? _nameCtrl.text
         : (user?.nickName ?? user?.userName ?? '');
@@ -354,16 +354,16 @@ class _GroupEditPageState extends ConsumerState<GroupEditPage> {
                     children: [
                       _buildAvatarRow(context, displayName),
                       ImFormInputRow(
-                        label: '群聊名称',
+                        label: '群组名称',
                         controller: _nameCtrl,
-                        placeholder: '请输入群聊名称',
+                        placeholder: '请输入群组名称',
                         maxLength: 32,
                         readOnly: !_canManageGroup,
                       ),
                       ImFormInputRow(
-                        label: '群聊备注',
+                        label: '群组备注',
                         controller: _remarkGroupCtrl,
-                        placeholder: '请输入群聊备注',
+                        placeholder: '请输入群组备注',
                         maxLength: 32,
                       ),
                       ImFormInputRow(

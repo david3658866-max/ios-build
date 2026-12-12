@@ -16,7 +16,7 @@ import '../../widgets/im_feedback.dart';
 import '../../widgets/im_nav_bar.dart';
 import '../../widgets/im_search_bar.dart';
 
-/// 我的群聊。对齐 im-uniapp pages/group/group.vue。
+/// 我的群组。对齐 im-uniapp pages/group/group.vue。
 class GroupListPage extends ConsumerStatefulWidget {
   const GroupListPage({super.key});
 
@@ -62,7 +62,7 @@ class _GroupListPageState extends ConsumerState<GroupListPage> with RouteAware {
     try {
       await ref.read(groupStoreProvider.notifier).loadGroups();
     } catch (e) {
-      if (mounted) _snack('加载群聊失败');
+      if (mounted) _snack('加载群组失败');
     }
   }
 
@@ -95,7 +95,7 @@ class _GroupListPageState extends ConsumerState<GroupListPage> with RouteAware {
       return;
     }
     if (!_isAdvancedUser()) {
-      _snack('普通用户暂不能创建群聊');
+      _snack('普通用户暂不能创建群组');
       return;
     }
     context.push(AppRoutes.groupCreate);
@@ -126,7 +126,7 @@ class _GroupListPageState extends ConsumerState<GroupListPage> with RouteAware {
     return Scaffold(
       backgroundColor: ImColors.navBarBg,
       appBar: ImNavBar(
-        title: '我的群聊',
+        title: '我的群组',
         showBack: true,
         showSearch: true,
         onSearch: _toggleSearch,
@@ -143,7 +143,7 @@ class _GroupListPageState extends ConsumerState<GroupListPage> with RouteAware {
                 child: ImSearchBar(
                   controller: _searchCtrl,
                   focusNode: _searchFocus,
-                  placeholder: '点击搜索群聊',
+                  placeholder: '点击搜索群组',
                   onChanged: (_) => setState(() {}),
                 ),
               )

@@ -97,11 +97,11 @@ void main() {
   }
 
   group('群组页面', () {
-    testWidgets('GroupInfoPage 显示群聊信息与邀请入口', (tester) async {
+    testWidgets('GroupInfoPage 显示群组信息与邀请入口', (tester) async {
       await pumpSmoke(
         tester,
         const GroupInfoPage(groupId: 100),
-        expectTitle: '群聊信息',
+        expectTitle: '群组信息',
       );
       expect(find.text('邀请'), findsOneWidget);
     });
@@ -110,7 +110,7 @@ void main() {
       await pumpSmoke(
         tester,
         const GroupInfoPage(groupId: 100),
-        expectTitle: '群聊信息',
+        expectTitle: '群组信息',
         overrides: PageTestHarness.baseOverrides(
           group: const Group(
             id: 100,
@@ -121,8 +121,8 @@ void main() {
           members: const [],
         ),
       );
-      expect(find.text('群聊已解散'), findsOneWidget);
-      expect(find.text('加入群聊'), findsNothing);
+      expect(find.text('群组已解散'), findsOneWidget);
+      expect(find.text('加入群组'), findsNothing);
     });
 
     testWidgets('GroupInvitePage 显示邀请', (tester) async {
@@ -152,11 +152,11 @@ void main() {
       expect(find.text('允许普通成员分享名片'), findsOneWidget);
     });
 
-    testWidgets('GroupListPage 显示我的群聊', (tester) async {
+    testWidgets('GroupListPage 显示我的群组', (tester) async {
       await pumpSmoke(
         tester,
         const GroupListPage(),
-        expectTitle: '我的群聊',
+        expectTitle: '我的群组',
         overrides: PageTestHarness.baseOverrides(),
       );
     });
@@ -179,11 +179,11 @@ void main() {
       );
     });
 
-    testWidgets('GroupEditPage 创建群聊首帧', (tester) async {
+    testWidgets('GroupEditPage 创建群组首帧', (tester) async {
       await pumpSmoke(
         tester,
         const GroupEditPage(),
-        expectTitle: '创建群聊',
+        expectTitle: '创建群组',
         overrides: PageTestHarness.baseOverrides(),
       );
     });
@@ -262,15 +262,15 @@ void main() {
     });
   });
 
-  group('聊天子页', () {
-    testWidgets('ChatHistoryPage 显示聊天记录', (tester) async {
+  group('消息子页', () {
+    testWidgets('ChatHistoryPage 显示消息记录', (tester) async {
       await pumpSmoke(
         tester,
         const ChatHistoryPage(
           chatType: ChatType.group,
           targetId: 100,
         ),
-        expectTitle: '聊天记录',
+        expectTitle: '消息记录',
       );
     });
 
@@ -314,7 +314,7 @@ void main() {
       );
     });
 
-    testWidgets('ChatBoxPage 群聊首帧含输入框', (tester) async {
+    testWidgets('ChatBoxPage 群组首帧含输入框', (tester) async {
       await pumpSmoke(
         tester,
         const ChatBoxPage(

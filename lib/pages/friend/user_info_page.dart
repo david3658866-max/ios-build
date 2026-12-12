@@ -221,7 +221,7 @@ class _UserInfoPageState extends ConsumerState<UserInfoPage> {
                         ImBarGroup(
                           children: [
                             ImSwitchBar(
-                              title: '置顶聊天',
+                              title: '置顶消息',
                               value: friend.isTop,
                               onChanged: (v) => ref
                                   .read(friendStoreProvider.notifier)
@@ -233,7 +233,7 @@ class _UserInfoPageState extends ConsumerState<UserInfoPage> {
                         ImBarGroup(
                           children: [
                             ImArrowBar(
-                              title: '查找聊天记录',
+                              title: '查找消息记录',
                               onTap: () => context.push(
                                 AppRoutes.chatHistoryPath(
                                   ChatType.private,

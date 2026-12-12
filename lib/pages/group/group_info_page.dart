@@ -29,7 +29,7 @@ import '../../widgets/im_confirm_dialog.dart';
 import '../../widgets/im_nav_bar.dart';
 import '../../widgets/im_switch.dart';
 
-/// 群聊信息。对齐 im-uniapp pages/group/group-info.vue。
+/// 群组信息。对齐 im-uniapp pages/group/group-info.vue。
 class GroupInfoPage extends ConsumerStatefulWidget {
   const GroupInfoPage({super.key, required this.groupId});
 
@@ -77,7 +77,7 @@ class _GroupInfoPageState extends ConsumerState<GroupInfoPage>
     unawaited(_load());
   }
 
-  /// 对齐 uniapp computed：已加入群聊时从 store 立即展示。
+  /// 对齐 uniapp computed：已加入群组时从 store 立即展示。
   void _syncPrefillFromStore() {
     final group = ref.read(groupStoreProvider.notifier).byId(widget.groupId);
     if (group != null) {
@@ -229,7 +229,7 @@ class _GroupInfoPageState extends ConsumerState<GroupInfoPage>
   Future<void> _onJoinGroup() async {
     final current = _resolveGroup();
     if (current?.dissolve == true) {
-      _toast('群聊已解散');
+      _toast('群组已解散');
       return;
     }
     if (_busy) return;
@@ -239,7 +239,7 @@ class _GroupInfoPageState extends ConsumerState<GroupInfoPage>
       ref.read(groupStoreProvider.notifier).addGroup(group);
       await ref.read(groupStoreProvider.notifier).loadMembers(widget.groupId);
       if (!mounted) return;
-      _toast("您加入了群聊'${group.name ?? ''}'");
+      _toast("您加入了群组'${group.name ?? ''}'");
       await _load();
     } on ApiException catch (e) {
       if (mounted && !e.silent) _toast(e.message);
@@ -562,11 +562,11 @@ class _GroupInfoPageState extends ConsumerState<GroupInfoPage>
 
     return Scaffold(
       backgroundColor: ImColors.pageBg,
-      appBar: const ImNavBar(title: '群聊信息', showBack: true),
+      appBar: const ImNavBar(title: '群组信息', showBack: true),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : group == null
-              ? const Center(child: Text('群聊不存在'))
+              ? const Center(child: Text('群组不存在'))
               : ListView(
                   children: [
                     _MemberGrid(
@@ -602,7 +602,7 @@ class _GroupInfoPageState extends ConsumerState<GroupInfoPage>
                             onChanged: _busy ? null : _onDndChange,
                           ),
                           ImSwitchBar(
-                            title: '置顶聊天',
+                            title: '置顶消息',
                             value: group.isTop,
                             onChanged: _busy ? null : _onTopChange,
                           ),
@@ -612,7 +612,7 @@ class _GroupInfoPageState extends ConsumerState<GroupInfoPage>
                         ImBarGroup(
                           children: [
                             ImArrowBar(
-                              title: '查找聊天记录',
+                              title: '查找消息记录',
                               onTap: _onChatHistory,
                             ),
                           ],
@@ -621,7 +621,7 @@ class _GroupInfoPageState extends ConsumerState<GroupInfoPage>
                         ImBarGroup(
                           children: [
                             ImArrowBar(
-                              title: '分享该群聊',
+                              title: '分享该群组',
                               onTap: _onSendCard,
                             ),
                           ],
@@ -652,13 +652,13 @@ class _GroupInfoPageState extends ConsumerState<GroupInfoPage>
                           ),
                           if (!isOwner)
                             _GroupBtnBar(
-                              title: '退出群聊',
+                              title: '退出群组',
                               danger: true,
                               onTap: _busy ? null : _onQuitGroup,
                             ),
                           if (isOwner)
                             _GroupBtnBar(
-                              title: '解散群聊',
+                              title: '解散群组',
                               danger: true,
                               onTap: _busy ? null : _onDissolveGroup,
                             ),
@@ -668,10 +668,10 @@ class _GroupInfoPageState extends ConsumerState<GroupInfoPage>
                       _GroupBtnBarGroup(
                         children: [
                           if (dissolved)
-                            const _GroupBtnBar(title: '群聊已解散')
+                            const _GroupBtnBar(title: '群组已解散')
                           else
                             _GroupBtnBar(
-                              title: '加入群聊',
+                              title: '加入群组',
                               primary: true,
                               onTap: _busy ? null : _onJoinGroup,
                             ),
@@ -704,7 +704,7 @@ class _GroupInfoForm extends StatelessWidget {
   Widget build(BuildContext context) {
     final notice = group.notice ?? '';
     final rows = <Widget>[
-      _FlatFormRow(label: '群聊名称', value: group.name ?? ''),
+      _FlatFormRow(label: '群组名称', value: group.name ?? ''),
       if (!quit) _FlatQrcodeRow(onTap: onShowQrcode),
       _FlatFormRow(label: '群主', value: ownerName),
       if (!quit && (group.remarkGroupName ?? '').isNotEmpty)
@@ -900,7 +900,7 @@ class _FlatEditLink extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Text(
-                '修改群聊资料',
+                '修改群组资料',
                 style: TextStyle(
                   fontSize: rpx(context, 30),
                   color: ImColors.textLighter,

@@ -118,7 +118,7 @@ class _GroupQrcodePageState extends ConsumerState<GroupQrcodePage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : group == null
-          ? const Center(child: Text('群聊不存在'))
+          ? const Center(child: Text('群组不存在'))
           : Column(
               children: [
                 Expanded(
@@ -213,7 +213,7 @@ class _GroupQrcodePageState extends ConsumerState<GroupQrcodePage> {
                             Padding(
                               padding: EdgeInsets.only(top: rpx(context, 10)),
                               child: Text(
-                                '扫一扫二维码,加入群聊',
+                                '扫一扫二维码,加入群组',
                                 style: TextStyle(
                                   fontSize: rpx(context, 24),
                                   color: ImColors.textLight,

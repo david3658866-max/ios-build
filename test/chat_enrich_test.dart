@@ -38,7 +38,7 @@ void main() {
 
     final store = container.read(chatStoreProvider);
     await store.openChat(type: ChatType.private, targetId: 2, showName: '未知用户');
-    await store.openChat(type: ChatType.group, targetId: 10, showName: '未知群聊');
+    await store.openChat(type: ChatType.group, targetId: 10, showName: '未知群组');
     await store.enrichFromContacts();
 
     final priv = await db.chatDao.findChat(ChatType.private, 2);

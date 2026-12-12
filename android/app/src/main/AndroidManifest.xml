@@ -52,7 +52,7 @@
     <uses-permission
         android:name="android.permission.POST_NOTIFICATIONS"/>
     <application
-        android:label="细聊"
+        android:label="星河"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="true"

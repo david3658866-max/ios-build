@@ -69,7 +69,7 @@ abstract final class TeenagerModeUtil {
 
 enum TeenagerBlockFeature {
   addFriend('添加好友'),
-  createGroup('创建群聊'),
+  createGroup('创建群组'),
   scan('扫一扫'),
   rtcCall('音视频通话'),
   shareCard('分享名片');

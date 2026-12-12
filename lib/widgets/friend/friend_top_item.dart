@@ -5,7 +5,7 @@ import '../../theme/im_icons.dart';
 import '../../theme/rpx.dart';
 import '../im_icon.dart';
 
-/// 通讯录顶部固定项（新的朋友 / 我的群聊）。对齐 friend.vue .top-item。
+/// 通讯录顶部固定项（新的朋友 / 我的群组）。对齐 friend.vue .top-item。
 class FriendTopItem extends StatelessWidget {
   const FriendTopItem({
     super.key,
@@ -35,14 +35,14 @@ class FriendTopItem extends StatelessWidget {
     );
   }
 
-  /// 「我的群聊」入口。
+  /// 「我的群组」入口。
   factory FriendTopItem.myGroups({
     Key? key,
     VoidCallback? onTap,
   }) {
     return FriendTopItem(
       key: key,
-      title: '我的群聊',
+      title: '我的群组',
       onTap: onTap,
       leading: const _GroupEntryAvatar(),
     );

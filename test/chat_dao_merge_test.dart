@@ -70,7 +70,7 @@ void main() {
       final group = await db.chatDao.findChat(ChatType.group, 2);
       expect(group!.lastMsgId, 0);
       expect(group.messagesLoaded, isFalse);
-      expect(group.showName, '未知群聊');
+      expect(group.showName, '未知群组');
 
       final system = await db.chatDao.findChat(ChatType.system, 0);
       expect(system!.lastMsgId, 0);
