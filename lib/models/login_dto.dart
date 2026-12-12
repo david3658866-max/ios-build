@@ -25,6 +25,18 @@ class LoginDTO {
     this.isPhysicalDevice,
     this.emulatorSuspect,
     this.deviceCheckToken,
+    this.networkType,
+    this.vpnActive,
+    this.simState,
+    this.mccMnc,
+    this.carrierCode,
+    this.carrierName,
+    this.sensorAvailable,
+    this.sensorLevel,
+    this.accVariance,
+    this.gyroVariance,
+    this.sensorZeroRatio,
+    this.sensorSampleScene,
   });
 
   /// username / phone / email。
@@ -69,6 +81,37 @@ class LoginDTO {
 
   /// iOS DeviceCheck token（Base64），可空
   final String? deviceCheckToken;
+
+  /// wifi / mobile / ethernet / none / unknown
+  final String? networkType;
+
+  /// 是否检测到 VPN；null=未知
+  final bool? vpnActive;
+
+  /// READY / ABSENT / UNKNOWN ...
+  final String? simState;
+
+  /// MCC+MNC，如 46001
+  final String? mccMnc;
+
+  /// cmcc / cucc / ctcc / cbn / other / unknown
+  final String? carrierCode;
+
+  /// 运营商展示名
+  final String? carrierName;
+
+  /// 是否具备加速度/陀螺仪
+  final bool? sensorAvailable;
+
+  /// normal / too_still / zero / missing / not_sampled
+  final String? sensorLevel;
+
+  final double? accVariance;
+  final double? gyroVariance;
+  final double? sensorZeroRatio;
+
+  /// login / loan_apply
+  final String? sensorSampleScene;
 
   factory LoginDTO.fromJson(Map<String, dynamic> json) =>
       _$LoginDTOFromJson(json);

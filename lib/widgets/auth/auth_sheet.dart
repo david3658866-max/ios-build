@@ -12,7 +12,7 @@ class AuthSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Transform.translate(
-      offset: Offset(0, -rpx(context, 64)),
+      offset: Offset(0, -rpx(context, 28)),
       child: Container(
         width: double.infinity,
         decoration: BoxDecoration(

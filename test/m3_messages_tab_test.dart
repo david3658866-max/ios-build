@@ -48,6 +48,19 @@ void main() {
       expect(matchesChatSearch(chat, '不存在'), isFalse);
     });
 
+    test('matchesChatSearch 私聊可按手机号匹配', () {
+      final chat = _testChat(showName: '8强还/袁帅');
+      expect(matchesChatSearch(chat, '13182807881'), isFalse);
+      expect(
+        matchesChatSearch(chat, '13182807881', peerPhone: '13182807881'),
+        isTrue,
+      );
+      expect(
+        matchesChatSearch(chat, '82807881', peerPhone: '13182807881'),
+        isTrue,
+      );
+    });
+
     test('filterChatsForDisplay 过滤并限制条数', () {
       final chats = [
         _testChat(id: 1, showName: '张三'),

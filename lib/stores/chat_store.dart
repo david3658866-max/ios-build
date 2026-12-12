@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../api/api_providers.dart';
+import '../core/config/app_constants.dart';
 import '../core/di/app_providers.dart';
 import '../core/enums/chat_type.dart';
 import '../core/storage/sync_cursor_keys.dart';
@@ -30,6 +31,7 @@ import '../core/utils/message_tmp_id.dart';
 import '../core/utils/message_send_queue.dart';
 import '../core/utils/chat_media_meta_util.dart';
 import '../core/utils/chat_media_util.dart';
+import '../core/utils/chat_search_util.dart';
 import '../services/upload_service.dart';
 import '../services/offline_sync.dart';
 
@@ -39,9 +41,33 @@ class ChatStore {
 
   final Ref ref;
   final _apiSendQueue = MessageSendQueue();
+  bool _flushingPendingSends = false;
 
   AppDatabase get _db => ref.read(appDatabaseProvider);
   int get _selfId => ref.read(userStoreProvider)?.id ?? 0;
+
+  bool _isRetryableSendFailure(ApiException api) =>
+      isNetworkApiError(api) || api.code == 500 || api.code == 429;
+
+  /// 网络类失败保持「发送中」等出站重试；业务失败才标红感叹号。
+  Future<String?> _finishSendFailure({
+    required String tmpId,
+    required Object error,
+    required StackTrace stackTrace,
+    required String tag,
+    bool contentReadyForRetry = true,
+  }) async {
+    final api = asApiException(error);
+    log.w(
+      '[Chat] $tag failed code=${api.code} msg=${api.message}\n$stackTrace',
+    );
+    if (contentReadyForRetry && _isRetryableSendFailure(api)) {
+      log.i('[Chat] $tag keep sending for outbox retry tmpId=$tmpId');
+      return null;
+    }
+    await _db.messageDao.markFailedIfSending(tmpId);
+    return api.message;
+  }
 
   /// 发送 API 遇网络错误时切换可用线路；500/429 时延迟重试（最多 3 次）。
   Future<T> _sendWithLineRetry<T>(Future<T> Function() send) async {
@@ -84,8 +110,16 @@ class ChatStore {
   Stream<int> watchChatBadgeUnreadCount() =>
       _db.chatDao.watchChatBadgeUnreadCount();
 
-  Stream<List<Chat>> watchChatSearch(String keyword, {required int limit}) =>
-      _db.chatDao.watchChatSearch(keyword: keyword, limit: limit);
+  Stream<List<Chat>> watchChatSearch(
+    String keyword, {
+    required int limit,
+    Set<int> alsoPrivateTargetIds = const {},
+  }) =>
+      _db.chatDao.watchChatSearch(
+        keyword: keyword,
+        limit: limit,
+        alsoPrivateTargetIds: alsoPrivateTargetIds,
+      );
 
   Stream<List<Message>> watchMessages(
     String chatType,
@@ -106,12 +140,14 @@ class ChatStore {
     int targetId, {
     int limit = 30,
     int? beforeSendTime,
+    int? beforeMessageId,
   }) =>
       _db.messageDao.listMessages(
         chatType,
         targetId,
         limit: limit,
         beforeSendTime: beforeSendTime,
+        beforeMessageId: beforeMessageId,
       );
 
   Future<void> applySessionSummaries(List<ChatSessionSummary> list) async {
@@ -224,12 +260,38 @@ class ChatStore {
     await _db.chatDao.clearAll();
   }
 
-  /// 冷启动将残留 SENDING 标为 FAILED；超量时裁剪历史。对齐 uniapp loadChat + fliterMessage。
+  /// 仅将超时很久的 SENDING 标为 FAILED；超量时裁剪历史。
   Future<void> repairStaleSendingMessages() async {
-    await _db.messageDao.markSendingAsFailed();
+    await _db.messageDao.markSendingAsFailed(
+      olderThanMs: AppConstants.sendingStaleTimeout.inMilliseconds,
+    );
     final total = await _db.messageDao.totalMessageCount();
     if (total > MessageStorageConfig.maxTotalMessages) {
       await MessageStorageUtil.pruneMessages(_db.messageDao);
+    }
+  }
+
+  /// WS/网络恢复后：同 tmpId 补发仍停在「发送中」的自发消息。
+  Future<void> retryPendingSends() async {
+    if (_flushingPendingSends) return;
+    _flushingPendingSends = true;
+    try {
+      final pending = await _db.messageDao.listSendingSelfMessages();
+      if (pending.isEmpty) return;
+      log.i('[Chat] retryPendingSends count=${pending.length}');
+      for (final msg in pending) {
+        try {
+          if (msg.chatType == ChatType.private) {
+            await resendPrivate(msg);
+          } else if (msg.chatType == ChatType.group) {
+            await resendGroup(msg);
+          }
+        } catch (e) {
+          log.w('[Chat] retryPendingSends one failed tmpId=${msg.tmpId}: $e');
+        }
+      }
+    } finally {
+      _flushingPendingSends = false;
     }
   }
 
@@ -503,13 +565,12 @@ class ChatStore {
         log.i('[Chat] sendGroup ok id=${sent.id}');
         return null;
       } catch (e, st) {
-        final api = asApiException(e);
-        log.w('[Chat] sendGroup failed code=${api.code} msg=${api.message}\n$st');
-        await _db.messageDao.updateByTmpId(
-          tmpId,
-          status: MessageStatus.failed,
+        return _finishSendFailure(
+          tmpId: tmpId,
+          error: e,
+          stackTrace: st,
+          tag: 'sendGroup',
         );
-        return api.message;
       }
     });
   }
@@ -553,6 +614,7 @@ class ChatStore {
       ));
     }
 
+    var contentReady = false;
     try {
       final uploaded =
           await ref.read(uploadServiceProvider).uploadChatImage(localPath);
@@ -563,6 +625,7 @@ class ChatStore {
       }
       final contentJson = jsonEncode(uploadedMap);
       await _db.messageDao.updateByTmpId(tmpId, content: contentJson);
+      contentReady = true;
 
       final sent = await ref.read(messageApiProvider).sendGroup(
             GroupMessageDTO(
@@ -583,15 +646,13 @@ class ChatStore {
       log.i('[Chat] sendGroupImage ok id=${sent.id} status=${sent.status}');
       return null;
     } catch (e, st) {
-      final api = asApiException(e);
-      log.w(
-        '[Chat] sendGroupImage failed code=${api.code} msg=${api.message}\n$st',
+      return _finishSendFailure(
+        tmpId: tmpId,
+        error: e,
+        stackTrace: st,
+        tag: 'sendGroupImage',
+        contentReadyForRetry: contentReady,
       );
-      await _db.messageDao.updateByTmpId(
-        tmpId,
-        status: MessageStatus.failed,
-      );
-      return api.message;
     }
   }
 
@@ -669,11 +730,12 @@ class ChatStore {
           await _db.chatDao.bumpLastMsgId(ChatType.group, chat.targetId, sent.id);
         }
         ok++;
-      } catch (e) {
-        lastErr = asApiException(e).message;
-        await _db.messageDao.updateByTmpId(
-          tmpId,
-          status: MessageStatus.failed,
+      } catch (e, st) {
+        lastErr = await _finishSendFailure(
+          tmpId: tmpId,
+          error: e,
+          stackTrace: st,
+          tag: 'sendUserCard',
         );
       }
     }
@@ -726,13 +788,12 @@ class ChatStore {
         await _db.chatDao.bumpLastMsgId(ChatType.private, targetId, sent.id);
         return null;
       } catch (e, st) {
-        final api = asApiException(e);
-        log.w('[Chat] sendGroupCard private failed: ${api.message}\n$st');
-        await _db.messageDao.updateByTmpId(
-          tmpId,
-          status: MessageStatus.failed,
+        return _finishSendFailure(
+          tmpId: tmpId,
+          error: e,
+          stackTrace: st,
+          tag: 'sendGroupCard private',
         );
-        return api.message;
       }
     }
 
@@ -765,13 +826,12 @@ class ChatStore {
         await _db.chatDao.bumpLastMsgId(ChatType.group, targetId, sent.id);
         return null;
       } catch (e, st) {
-        final api = asApiException(e);
-        log.w('[Chat] sendGroupCard group failed: ${api.message}\n$st');
-        await _db.messageDao.updateByTmpId(
-          tmpId,
-          status: MessageStatus.failed,
+        return _finishSendFailure(
+          tmpId: tmpId,
+          error: e,
+          stackTrace: st,
+          tag: 'sendGroupCard group',
         );
-        return api.message;
       }
     }
 
@@ -783,21 +843,30 @@ class ChatStore {
     if (tmpId == null || msg.content == null || msg.groupId == null) return;
     await _db.messageDao.updateByTmpId(tmpId, status: MessageStatus.sending);
     try {
-      final sent = await ref.read(messageApiProvider).sendGroup(
-            GroupMessageDTO(
-              tmpId: tmpId,
-              groupId: msg.groupId!,
-              content: msg.content!,
+      final sent = await _sendWithLineRetry(
+        () => ref.read(messageApiProvider).sendGroup(
+              GroupMessageDTO(
+                tmpId: tmpId,
+                groupId: msg.groupId!,
+                content: msg.content!,
+                type: msg.type,
+              ),
             ),
-          );
+      );
       await _db.messageDao.updateByTmpId(
         tmpId,
         id: sent.id,
         status: sent.status,
         content: sent.content,
       );
-    } catch (_) {
-      await _db.messageDao.updateByTmpId(tmpId, status: MessageStatus.failed);
+      await _db.chatDao.bumpLastMsgId(ChatType.group, msg.groupId!, sent.id);
+    } catch (e, st) {
+      await _finishSendFailure(
+        tmpId: tmpId,
+        error: e,
+        stackTrace: st,
+        tag: 'resendGroup',
+      );
     }
   }
 
@@ -866,16 +935,12 @@ class ChatStore {
         log.i('[Chat] sendPrivate ok id=${sent.id} status=${sent.status}');
         return null;
       } catch (e, st) {
-        final api = asApiException(e);
-        log.w(
-          '[Chat] sendPrivate failed line=${line.id} host=${line.host} '
-          'code=${api.code} msg=${api.message}\n$st',
+        return _finishSendFailure(
+          tmpId: tmpId,
+          error: e,
+          stackTrace: st,
+          tag: 'sendPrivate line=${line.id} host=${line.host}',
         );
-        await _db.messageDao.updateByTmpId(
-          tmpId,
-          status: MessageStatus.failed,
-        );
-        return api.message;
       }
     });
   }
@@ -921,6 +986,7 @@ class ChatStore {
       ));
     }
 
+    var contentReady = false;
     try {
       final uploaded =
           await ref.read(uploadServiceProvider).uploadChatImage(localPath);
@@ -931,6 +997,7 @@ class ChatStore {
       }
       final contentJson = jsonEncode(uploadedMap);
       await _db.messageDao.updateByTmpId(tmpId, content: contentJson);
+      contentReady = true;
 
       final sent = await ref.read(messageApiProvider).sendPrivate(
             PrivateMessageDTO(
@@ -951,16 +1018,13 @@ class ChatStore {
       log.i('[Chat] sendPrivateImage ok id=${sent.id} status=${sent.status}');
       return null;
     } catch (e, st) {
-      final api = asApiException(e);
-      log.w(
-        '[Chat] sendPrivateImage failed line=${line.id} host=${line.host} '
-        'code=${api.code} msg=${api.message}\n$st',
+      return _finishSendFailure(
+        tmpId: tmpId,
+        error: e,
+        stackTrace: st,
+        tag: 'sendPrivateImage line=${line.id} host=${line.host}',
+        contentReadyForRetry: contentReady,
       );
-      await _db.messageDao.updateByTmpId(
-        tmpId,
-        status: MessageStatus.failed,
-      );
-      return api.message;
     }
   }
 
@@ -999,6 +1063,7 @@ class ChatStore {
       ));
     }
 
+    var contentReady = false;
     try {
       final uploaded =
           await ref.read(uploadServiceProvider).uploadChatVideo(localPath);
@@ -1011,6 +1076,7 @@ class ChatStore {
       }
       final contentJson = jsonEncode(uploadedMap);
       await _db.messageDao.updateByTmpId(tmpId, content: contentJson);
+      contentReady = true;
 
       final sent = await ref.read(messageApiProvider).sendPrivate(
             PrivateMessageDTO(
@@ -1030,10 +1096,13 @@ class ChatStore {
       await _afterPrivateSendSuccess(friendId);
       return null;
     } catch (e, st) {
-      final api = asApiException(e);
-      log.w('[Chat] sendPrivateVideo failed: ${api.message}\n$st');
-      await _db.messageDao.updateByTmpId(tmpId, status: MessageStatus.failed);
-      return api.message;
+      return _finishSendFailure(
+        tmpId: tmpId,
+        error: e,
+        stackTrace: st,
+        tag: 'sendPrivateVideo',
+        contentReadyForRetry: contentReady,
+      );
     }
   }
 
@@ -1074,6 +1143,7 @@ class ChatStore {
       ));
     }
 
+    var contentReady = false;
     try {
       final uploaded =
           await ref.read(uploadServiceProvider).uploadChatVideo(localPath);
@@ -1086,6 +1156,7 @@ class ChatStore {
       }
       final contentJson = jsonEncode(uploadedMap);
       await _db.messageDao.updateByTmpId(tmpId, content: contentJson);
+      contentReady = true;
 
       final sent = await ref.read(messageApiProvider).sendGroup(
             GroupMessageDTO(
@@ -1105,10 +1176,13 @@ class ChatStore {
       await _db.chatDao.bumpLastMsgId(ChatType.group, groupId, sent.id);
       return null;
     } catch (e, st) {
-      final api = asApiException(e);
-      log.w('[Chat] sendGroupVideo failed: ${api.message}\n$st');
-      await _db.messageDao.updateByTmpId(tmpId, status: MessageStatus.failed);
-      return api.message;
+      return _finishSendFailure(
+        tmpId: tmpId,
+        error: e,
+        stackTrace: st,
+        tag: 'sendGroupVideo',
+        contentReadyForRetry: contentReady,
+      );
     }
   }
 
@@ -1137,6 +1211,7 @@ class ChatStore {
     );
     await insertPrivate(pending, incrementUnread: false);
 
+    var contentReady = false;
     try {
       final uploaded =
           await ref.read(uploadServiceProvider).uploadChatFile(localPath);
@@ -1150,6 +1225,7 @@ class ChatStore {
       }
       final contentJson = jsonEncode(contentMap);
       await _db.messageDao.updateByTmpId(tmpId, content: contentJson);
+      contentReady = true;
 
       final sent = await ref.read(messageApiProvider).sendPrivate(
             PrivateMessageDTO(
@@ -1169,10 +1245,13 @@ class ChatStore {
       await _afterPrivateSendSuccess(friendId);
       return null;
     } catch (e, st) {
-      final api = asApiException(e);
-      log.w('[Chat] sendPrivateFile failed: ${api.message}\n$st');
-      await _db.messageDao.updateByTmpId(tmpId, status: MessageStatus.failed);
-      return api.message;
+      return _finishSendFailure(
+        tmpId: tmpId,
+        error: e,
+        stackTrace: st,
+        tag: 'sendPrivateFile',
+        contentReadyForRetry: contentReady,
+      );
     }
   }
 
@@ -1203,6 +1282,7 @@ class ChatStore {
     );
     await insertGroup(pending, incrementUnread: false);
 
+    var contentReady = false;
     try {
       final uploaded =
           await ref.read(uploadServiceProvider).uploadChatFile(localPath);
@@ -1216,6 +1296,7 @@ class ChatStore {
       }
       final contentJson = jsonEncode(contentMap);
       await _db.messageDao.updateByTmpId(tmpId, content: contentJson);
+      contentReady = true;
 
       final sent = await ref.read(messageApiProvider).sendGroup(
             GroupMessageDTO(
@@ -1235,10 +1316,13 @@ class ChatStore {
       await _db.chatDao.bumpLastMsgId(ChatType.group, groupId, sent.id);
       return null;
     } catch (e, st) {
-      final api = asApiException(e);
-      log.w('[Chat] sendGroupFile failed: ${api.message}\n$st');
-      await _db.messageDao.updateByTmpId(tmpId, status: MessageStatus.failed);
-      return api.message;
+      return _finishSendFailure(
+        tmpId: tmpId,
+        error: e,
+        stackTrace: st,
+        tag: 'sendGroupFile',
+        contentReadyForRetry: contentReady,
+      );
     }
   }
 
@@ -1266,6 +1350,7 @@ class ChatStore {
     );
     await insertPrivate(pending, incrementUnread: false);
 
+    var contentReady = false;
     try {
       final uploaded =
           await ref.read(uploadServiceProvider).uploadChatFile(localPath);
@@ -1278,6 +1363,7 @@ class ChatStore {
       }
       final contentJson = jsonEncode(contentMap);
       await _db.messageDao.updateByTmpId(tmpId, content: contentJson);
+      contentReady = true;
 
       final sent = await ref.read(messageApiProvider).sendPrivate(
             PrivateMessageDTO(
@@ -1297,10 +1383,13 @@ class ChatStore {
       await _afterPrivateSendSuccess(friendId);
       return null;
     } catch (e, st) {
-      final api = asApiException(e);
-      log.w('[Chat] sendPrivateAudio failed: ${api.message}\n$st');
-      await _db.messageDao.updateByTmpId(tmpId, status: MessageStatus.failed);
-      return api.message;
+      return _finishSendFailure(
+        tmpId: tmpId,
+        error: e,
+        stackTrace: st,
+        tag: 'sendPrivateAudio',
+        contentReadyForRetry: contentReady,
+      );
     }
   }
 
@@ -1327,6 +1416,7 @@ class ChatStore {
     );
     await insertGroup(pending, incrementUnread: false);
 
+    var contentReady = false;
     try {
       final uploaded =
           await ref.read(uploadServiceProvider).uploadChatFile(localPath);
@@ -1339,6 +1429,7 @@ class ChatStore {
       }
       final contentJson = jsonEncode(contentMap);
       await _db.messageDao.updateByTmpId(tmpId, content: contentJson);
+      contentReady = true;
 
       final sent = await ref.read(messageApiProvider).sendGroup(
             GroupMessageDTO(
@@ -1358,10 +1449,13 @@ class ChatStore {
       await _db.chatDao.bumpLastMsgId(ChatType.group, groupId, sent.id);
       return null;
     } catch (e, st) {
-      final api = asApiException(e);
-      log.w('[Chat] sendGroupAudio failed: ${api.message}\n$st');
-      await _db.messageDao.updateByTmpId(tmpId, status: MessageStatus.failed);
-      return api.message;
+      return _finishSendFailure(
+        tmpId: tmpId,
+        error: e,
+        stackTrace: st,
+        tag: 'sendGroupAudio',
+        contentReadyForRetry: contentReady,
+      );
     }
   }
 
@@ -1495,8 +1589,18 @@ class ChatStore {
         status: sent.status,
         content: sent.content,
       );
-    } catch (_) {
-      await _db.messageDao.updateByTmpId(tmpId, status: MessageStatus.failed);
+      final friendId = msg.recvId ?? 0;
+      if (friendId > 0) {
+        await _db.chatDao.bumpLastMsgId(ChatType.private, friendId, sent.id);
+        await _afterPrivateSendSuccess(friendId);
+      }
+    } catch (e, st) {
+      await _finishSendFailure(
+        tmpId: tmpId,
+        error: e,
+        stackTrace: st,
+        tag: 'resendPrivate',
+      );
     }
   }
 
@@ -1576,7 +1680,24 @@ class ChatStore {
     );
     final isNew =
         await _db.messageDao.insertPrivate(msg, selfSend: selfSend);
-    if (!isNew) return;
+    // tmpId 纠偏（失败→成功）也要刷新会话预览/maxId，不能只在 isNew 时更新。
+    if (msg.id != null) {
+      await _db.chatDao.bumpLastMsgId(ChatType.private, friendId, msg.id);
+    }
+    if (!isNew) {
+      if (selfSend &&
+          msg.status != MessageStatus.failed &&
+          msg.status != MessageStatus.sending) {
+        await _db.chatDao.updateLastPreview(
+          type: ChatType.private,
+          targetId: friendId,
+          lastContent: _preview(msg.type, msg.content),
+          lastSendTime: msg.sendTime,
+          lastMsgType: msg.type,
+        );
+      }
+      return;
+    }
     await _db.chatDao.updateLastPreview(
       type: ChatType.private,
       targetId: friendId,
@@ -1584,7 +1705,6 @@ class ChatStore {
       lastSendTime: msg.sendTime,
       lastMsgType: msg.type,
     );
-    await _db.chatDao.bumpLastMsgId(ChatType.private, friendId, msg.id);
     if (incrementUnread && !selfSend && msg.status != MessageStatus.readed) {
       await _db.chatDao.incrementUnread(ChatType.private, friendId);
     }
@@ -1623,7 +1743,24 @@ class ChatStore {
       isTop: meta.$4,
     );
     final isNew = await _db.messageDao.insertGroup(msg, selfSend: selfSend);
-    if (!isNew) return;
+    if (msg.id != null) {
+      await _db.chatDao.bumpLastMsgId(ChatType.group, msg.groupId, msg.id);
+    }
+    if (!isNew) {
+      if (selfSend &&
+          msg.status != MessageStatus.failed &&
+          msg.status != MessageStatus.sending) {
+        await _db.chatDao.updateLastPreview(
+          type: ChatType.group,
+          targetId: msg.groupId,
+          lastContent: _preview(msg.type, msg.content),
+          lastSendTime: msg.sendTime,
+          sendNickName: msg.sendNickName,
+          lastMsgType: msg.type,
+        );
+      }
+      return;
+    }
     await _db.chatDao.updateLastPreview(
       type: ChatType.group,
       targetId: msg.groupId,
@@ -1632,7 +1769,6 @@ class ChatStore {
       sendNickName: msg.sendNickName,
       lastMsgType: msg.type,
     );
-    await _db.chatDao.bumpLastMsgId(ChatType.group, msg.groupId, msg.id);
     if (incrementUnread && !selfSend && msg.status != MessageStatus.readed) {
       await _db.chatDao.incrementUnread(ChatType.group, msg.groupId);
     }
@@ -1866,9 +2002,20 @@ class ChatListSearchQuery {
 
 final chatListSearchProvider =
     StreamProvider.family<List<Chat>, ChatListSearchQuery>((ref, query) {
-  return ref
-      .watch(chatStoreProvider)
-      .watchChatSearch(query.keyword, limit: query.limit);
+  final kw = query.keyword.trim();
+  final phoneMatchedIds = <int>{};
+  if (kw.isNotEmpty) {
+    for (final f in ref.watch(friendStoreProvider).friends) {
+      if (matchFriendKeyword(f, kw)) {
+        phoneMatchedIds.add(f.id);
+      }
+    }
+  }
+  return ref.watch(chatStoreProvider).watchChatSearch(
+        query.keyword,
+        limit: query.limit,
+        alsoPrivateTargetIds: phoneMatchedIds,
+      );
 });
 
 final chatBadgeUnreadCountProvider = StreamProvider<int>((ref) {

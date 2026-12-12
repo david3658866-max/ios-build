@@ -50,16 +50,18 @@ const String kLineStorageKey = 'app_line_id';
 const kAppEnv = String.fromEnvironment('APP_ENV', defaultValue: 'prod');
 
 /// Bump when package builtin seeds change so cold clients re-pull /line/config.
-const kLineConfigVersion = '2026-08-21-prod-dl-cn';
+const kLineConfigVersion = '2026-12-12-ydyss-scan';
 
-/// 1 级主线路。
+/// 1 级主用线路。
 const Set<String> kTier1LineIds = {'line1'};
 
-/// 2 级固定备用（xtwg + okup）。
-const Set<String> kTier2LineIds = {'line2', 'line3'};
+/// 2 级备用线路。主用不通才用。
+const Set<String> kTier2LineIds = {'line2'};
 
-/// 3 级备用。
-const Set<String> kTier3LineIds = {'line4', 'line5', 'line6'};
+/// 3 级主用应急。主用和备用都不通才用。
+const Set<String> kTier3LineIds = {'line3'};
+
+/// 4 级备用应急（line4）。主用应急也不通才用。
 
 /// 旧 line_key → 新 line1~line37（发版前客户端本地缓存兼容）。
 const Map<String, String> kLegacyLineIdMap = {
@@ -107,100 +109,119 @@ String normalizeLegacyLineId(String id) {
   return kLegacyLineIdMap[id] ?? id;
 }
 
+/// 内置兜底线和服务器线路会共用 line1–line4，探活和缓存必须用另一套 id。
+const String kBuiltinFallbackIdPrefix = 'builtin-';
+
+bool isBuiltinFallbackId(String id) => id.startsWith(kBuiltinFallbackIdPrefix);
+
+String builtinFallbackId(String seedId) => '$kBuiltinFallbackIdPrefix$seedId';
+
+String builtinFallbackSeedId(String id) =>
+    isBuiltinFallbackId(id) ? id.substring(kBuiltinFallbackIdPrefix.length) : id;
+
+/// 同一条内置线路的兜底副本：host 不变，id 加上前缀，避免和已下发的 line1–line4 抢缓存。
+LineConfig asBuiltinFallback(LineConfig seed) => LineConfig(
+      id: builtinFallbackId(seed.id),
+      name: seed.name,
+      label: seed.label,
+      host: seed.host,
+      baseUrl: seed.baseUrl,
+      wsUrl: seed.wsUrl,
+      scanUrl: seed.scanUrl,
+    );
+
 /// 线路优先级：1 最高，4 为兜底（含远程-only）。
 int linePriorityTier(String id) {
-  final normalized = normalizeLegacyLineId(id);
+  final normalized = normalizeLegacyLineId(builtinFallbackSeedId(id));
   if (kTier1LineIds.contains(normalized)) return 1;
   if (kTier2LineIds.contains(normalized)) return 2;
   if (kTier3LineIds.contains(normalized)) return 3;
   return 4;
 }
 
-/// 1~3 级主动池；4 级仅兜底。
-bool isActiveTierLine(String id) => linePriorityTier(id) <= 3;
+/// 日常主动池：主用 + 备用。应急线不进日常探活。
+bool isActiveTierLine(String id) => linePriorityTier(id) <= 2;
 
-/// 兼容旧 preferred 语义：主动池 = tier 1~3。
+/// 应急线：仅主用和备用都不通时使用。
+bool isEmergencyTierLine(String id) => linePriorityTier(id) >= 3;
+
+/// 兼容旧 preferred 语义：主动池 = 主用 + 备用。
 bool isPreferredBuiltinLine(String id) => isActiveTierLine(id);
 
 /// @deprecated 使用 [isActiveTierLine]；保留供旧测试引用。
 const Set<String> kPreferredBuiltinLineIds = {
   'line1',
   'line2',
-  'line3',
-  'line4',
-  'line5',
-  'line6',
 };
-
-const _prodH5Scan = 'https://kavun.bgznp.com';
-const _prodScanUrl = 'https://zenty.scnjrm.com';
 
 LineConfig _prodBuiltin({
   required String id,
+  required String name,
+  required String label,
   required String host,
-  String? scanUrl,
 }) =>
     LineConfig(
       id: id,
-      name: id,
-      label: host,
+      name: name,
+      label: label,
       host: host,
       baseUrl: 'https://$host/api',
       wsUrl: 'wss://$host/im',
-      scanUrl: scanUrl ?? _prodH5Scan,
+      scanUrl: 'https://$host',
     );
 
-/// 冷启动种子：tier 1→4 共 37 条；远程 /line/config 仍覆盖启用表。
+/// 冷启动只留 4 条：主用、备用、主用应急、备用应急。
 final List<LineConfig> kBuiltinProdLines = [
-  for (final seed in _kProdLineHostSeeds)
-    _prodBuiltin(
-      id: seed.$1,
-      host: seed.$2,
-      scanUrl: _prodScanUrl,
-    ),
+  _prodBuiltin(
+    id: 'line1',
+    name: '主用线路',
+    label: 'ukk.ydyss.com',
+    host: 'ukk.ydyss.com',
+  ),
+  _prodBuiltin(
+    id: 'line2',
+    name: '备用线路',
+    label: 'tara.tararaja.com',
+    host: 'tara.tararaja.com',
+  ),
+  _prodBuiltin(
+    id: 'line3',
+    name: '主用应急线路',
+    label: 'baa.fbfxi.com',
+    host: 'baa.fbfxi.com',
+  ),
+  _prodBuiltin(
+    id: 'line4',
+    name: '备用应急线路',
+    label: 'maya.mayazozy.com',
+    host: 'maya.mayazozy.com',
+  ),
 ];
 
-/// (id, host) — tier1→tier4 顺序。
-const List<(String, String)> _kProdLineHostSeeds = [
-  ('line1', 'jjk5.bobobo.site'),
-  ('line2', 'xtwg.bobobo.site'),
-  ('line3', 'okup.panjimaoxian.site'),
-  ('line4', 'nimbus.dvdda.com'),
-  ('line5', 'emberon.bgznp.com'),
-  ('line6', 'a1sv.cqtsdx.top'),
-  ('line7', 'xjhk.bobobo.site'),
-  ('line8', 'ob5e.wansuxinxi.site'),
-  ('line9', 'zhkh.panjimaoxian.site'),
-  ('line10', 'v5rh.cqtsdx.top'),
-  ('line11', 'mieb.bobobo.site'),
-  ('line12', 'mp68.wansuxinxi.site'),
-  ('line13', 'aki8.panjimaoxian.site'),
-  ('line14', 'u42o.cqtsdx.top'),
-  ('line15', 'jbzx.bobobo.site'),
-  ('line16', 'jivy.wansuxinxi.site'),
-  ('line17', 'kv51.panjimaoxian.site'),
-  ('line18', 'jpgx.cqtsdx.top'),
-  ('line19', 'rlnu.bobobo.site'),
-  ('line20', 'z2ga.wansuxinxi.site'),
-  ('line21', 'rqoo.panjimaoxian.site'),
-  ('line22', 'klal.cqtsdx.top'),
-  ('line23', 'canyon.bgznp.com'),
-  ('line24', 'mint.scnjrm.com'),
-  ('line25', 'anvil.bgznp.com'),
-  ('line26', 'sage.scnjrm.com'),
-  ('line27', 'nova.dvdda.com'),
-  ('line28', 'onyx.bgznp.com'),
-  ('line29', 'quartz.scnjrm.com'),
-  ('line30', 'prism.dvdda.com'),
-  ('line31', 'nimbus.bgznp.com'),
-  ('line32', 'prism.scnjrm.com'),
-  ('line33', 'cedar.dvdda.com'),
-  ('line34', 'oak.scnjrm.com'),
-  ('line35', 'sage.dvdda.com'),
-  ('line36', 'qcz0.wansuxinxi.site'),
-  // line37 原 znqw 已改为国内下载页，改用 krtx 作兜底 API
-  ('line37', 'krtx.panjimaoxian.site'),
-];
+/// 生产包只保留这四个 host。远端或本地缓存里的旧域名直接丢掉。
+/// 扫码地址若还是旧域名，改成该线路自己的 https host。
+List<LineConfig> retainBuiltinProdHosts(List<LineConfig> lines) {
+  if (kAppEnv == 'test') return lines;
+  final allowed = {for (final line in kBuiltinProdLines) line.host};
+  return [
+    for (final line in lines)
+      if (allowed.contains(line.host)) _withProdScanHost(line, allowed),
+  ];
+}
+
+LineConfig _withProdScanHost(LineConfig line, Set<String> allowed) {
+  final scanHost = Uri.tryParse(line.scanUrl)?.host.toLowerCase() ?? '';
+  if (allowed.contains(scanHost)) return line;
+  return LineConfig(
+    id: line.id,
+    name: line.name,
+    label: line.label,
+    host: line.host,
+    baseUrl: line.baseUrl,
+    wsUrl: line.wsUrl,
+    scanUrl: 'https://${line.host}',
+  );
+}
 
 LineConfig _testBuiltin({
   required String id,

@@ -394,7 +394,7 @@ class _MessagesTabState extends ConsumerState<MessagesTab> {
                 preferredSize: Size.fromHeight(rpx(context, 100)),
                 child: ImSearchBar(
                   controller: _searchCtrl,
-                  placeholder: '搜索',
+                  placeholder: '搜索昵称/手机号',
                   autofocus: true,
                   onChanged: (_) => setState(() {}),
                 ),

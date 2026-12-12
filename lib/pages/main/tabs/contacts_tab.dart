@@ -175,7 +175,7 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
                 child: ImSearchBar(
                   controller: _searchCtrl,
                   focusNode: _searchFocus,
-                  placeholder: '点击搜索好友',
+                  placeholder: '搜索昵称/手机号',
                   autofocus: true,
                 ),
               )

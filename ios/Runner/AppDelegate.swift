@@ -2,6 +2,8 @@ import Flutter
 import UIKit
 import Security
 import DeviceCheck
+import CoreTelephony
+import Network
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -28,6 +30,10 @@ import DeviceCheck
         result(IosHardwareIdStore.readOrCreate())
       case "generateDeviceCheckToken":
         IosDeviceCheckToken.generate(result: result)
+      case "readNetworkEnv":
+        result(IosNetworkEnv.read())
+      case "readSimInfo":
+        result(IosSimInfo.read())
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -145,3 +151,96 @@ enum IosHardwareIdStore {
     return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
   }
 }
+
+enum IosNetworkEnv {
+  static func read() -> [String: Any?] {
+    var vpnActive: Bool? = detectVpnViaProxy()
+    var networkType = "unknown"
+
+    let monitor = NWPathMonitor()
+    let sem = DispatchSemaphore(value: 0)
+    monitor.pathUpdateHandler = { path in
+      if path.status == .satisfied {
+        if path.usesInterfaceType(.wifi) {
+          networkType = "wifi"
+        } else if path.usesInterfaceType(.cellular) {
+          networkType = "mobile"
+        } else if path.usesInterfaceType(.wiredEthernet) {
+          networkType = "ethernet"
+        } else {
+          networkType = "unknown"
+        }
+        if path.usesInterfaceType(.other) {
+          vpnActive = vpnActive == true ? true : true
+        }
+      } else {
+        networkType = "none"
+      }
+      sem.signal()
+    }
+    let queue = DispatchQueue(label: "im.network.env")
+    monitor.start(queue: queue)
+    _ = sem.wait(timeout: .now() + 0.4)
+    monitor.cancel()
+
+    return [
+      "vpnActive": vpnActive,
+      "networkType": networkType,
+    ]
+  }
+
+  private static func detectVpnViaProxy() -> Bool? {
+    guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any],
+          let scopes = settings["__SCOPED__"] as? [String: Any] else {
+      return false
+    }
+    for key in scopes.keys {
+      let lower = key.lowercased()
+      if lower.contains("tap") || lower.contains("tun") || lower.contains("ppp") || lower.contains("ipsec") {
+        return true
+      }
+    }
+    return false
+  }
+}
+
+enum IosSimInfo {
+  static func read() -> [String: Any?] {
+    let info = CTTelephonyNetworkInfo()
+    var carrierName: String? = nil
+    var mcc: String? = nil
+    var mnc: String? = nil
+    if #available(iOS 12.0, *) {
+      if let providers = info.serviceSubscriberCellularProviders {
+        for (_, carrier) in providers {
+          let name = carrier.carrierName?.trimmingCharacters(in: .whitespacesAndNewlines)
+          if let name, !name.isEmpty, name != "--" {
+            carrierName = name
+          }
+          let mccVal = carrier.mobileCountryCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+          let mncVal = carrier.mobileNetworkCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+          if let mccVal, mccVal != "--", let mncVal, mncVal != "--" {
+            mcc = mccVal
+            mnc = mncVal
+          }
+        }
+      }
+    }
+    var mccMnc: String? = nil
+    if let mcc, let mnc {
+      mccMnc = mcc + mnc
+    }
+    let simState: String
+    if carrierName != nil || mccMnc != nil {
+      simState = "READY"
+    } else {
+      simState = "UNKNOWN"
+    }
+    return [
+      "simState": simState,
+      "mccMnc": mccMnc,
+      "carrierName": carrierName,
+    ]
+  }
+}
+

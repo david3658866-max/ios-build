@@ -7,10 +7,12 @@ param([string]$DeviceId = "")
 
 $Pkg = "com.cyberis.vortek"
 $RelLog = "app_flutter/vortek_debug.log"
+$RelDiag = "app_flutter/vortek_diag.log"
 $OutDir = Join-Path $PSScriptRoot "..\build\device_logs"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutFile = Join-Path $OutDir "vortek_debug.log"
 $OldFile = Join-Path $OutDir "vortek_debug.old.log"
+$DiagFile = Join-Path $OutDir "vortek_diag.log"
 
 $id = Wait-AdbDevice -DeviceId $DeviceId
 if (-not $id) {
@@ -36,6 +38,14 @@ function Pull-RunAsFile {
 $ok = Pull-RunAsFile -RemotePath $RelLog -LocalPath $OutFile
 if (-not $ok) {
     $ok = Pull-RunAsFile -RemotePath "files/$RelLog" -LocalPath $OutFile
+}
+
+$diagOk = Pull-RunAsFile -RemotePath $RelDiag -LocalPath $DiagFile
+if (-not $diagOk) {
+    $diagOk = Pull-RunAsFile -RemotePath "files/$RelDiag" -LocalPath $DiagFile
+}
+if ($diagOk) {
+    Write-Host "[pull] diag  -> $DiagFile ($((Get-Item $DiagFile).Length) bytes)"
 }
 
 if ($ok) {

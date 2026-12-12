@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -129,10 +130,7 @@ class LineNotifier extends Notifier<LineConfig> {
     final beforeVersion = LineRepository.instance.configVersion;
     final beforeIds =
         LineRepository.instance.productionLines.map((e) => e.id).join(',');
-    final reached = await LineRepository.instance.refreshFromRemote(
-      dio,
-      baseUrl: baseUrl,
-    );
+    var reached = await _pullConfigInOrder(dio, preferredBaseUrl: baseUrl);
     if (!ref.mounted || !reached) return reached;
     final afterVersion = LineRepository.instance.configVersion;
     final afterIds =
@@ -168,15 +166,61 @@ class LineNotifier extends Notifier<LineConfig> {
     return true;
   }
 
+  /// 拉配置：先主用、备用。这两条都失败后，才用主用应急和备用应急。
+  Future<bool> _pullConfigInOrder(
+    Dio dio, {
+    String? preferredBaseUrl,
+  }) async {
+    final repo = LineRepository.instance;
+    final ordered = List<LineConfig>.from(repo.configPullLines);
+    final preferred = preferredBaseUrl?.trim();
+    if (preferred != null && preferred.isNotEmpty) {
+      final index = ordered.indexWhere(
+        (line) =>
+            preferred == line.baseUrl || preferred.startsWith(line.baseUrl),
+      );
+      if (index > 0 && linePriorityTier(ordered[index].id) <= 2) {
+        final line = ordered.removeAt(index);
+        ordered.insert(0, line);
+      }
+    }
+    for (final line in ordered) {
+      if (line.id == kLocalDevLine.id) continue;
+      final ok = await repo.refreshFromRemote(
+        dio,
+        baseUrl: line.baseUrl,
+      );
+      if (!ref.mounted) return false;
+      if (ok) {
+        log.i('[Line] remote config via ${line.id}@${line.host}');
+        return true;
+      }
+      log.i('[Line] remote config miss ${line.id}@${line.host}');
+    }
+    return false;
+  }
+
   /// 当前线拉配置失败时，用已探通线路的绝对 baseUrl 补拉。
+  /// 已下发线路优先，内置线路只在这些都失败后才用来拉。
   Future<bool> _refreshRemoteConfigFromHealthy(
     List<LineConfig> healthy,
   ) async {
     if (!ref.mounted || healthy.isEmpty) return false;
+    final configuredIds = {
+      if (LineRepository.instance.hasRemoteConfig)
+        for (final line in LineRepository.instance.productionLines) line.id,
+    };
+    final currentHealthy = healthy.where((e) => e.id == state.id);
     final preferred = <LineConfig>[
-      if (healthy.any((e) => e.id == state.id))
-        healthy.firstWhere((e) => e.id == state.id),
-      ...healthy.where((e) => e.id != state.id),
+      if (currentHealthy.isNotEmpty &&
+          (configuredIds.isEmpty || configuredIds.contains(state.id)))
+        currentHealthy.first,
+      ...healthy.where((e) => e.id != state.id && configuredIds.contains(e.id)),
+      if (currentHealthy.isNotEmpty &&
+          configuredIds.isNotEmpty &&
+          !configuredIds.contains(state.id))
+        currentHealthy.first,
+      ...healthy.where((e) => e.id != state.id && !configuredIds.contains(e.id)),
     ];
     for (final line in preferred) {
       if (line.id == kLocalDevLine.id) continue;
@@ -372,10 +416,10 @@ class LineNotifier extends Notifier<LineConfig> {
       excludeId: state.id,
       excludeIds: _apiFailoverTriedIds,
       requireFreshProbe: true,
-      maxTier: 3,
+      maxTier: 2,
     );
     if (next == null) {
-      log.i('[Line] api failover: refresh probe for tier4 fallback');
+      log.i('[Line] api failover: refresh probe for emergency fallback');
       await refreshHealthyLines(triggerSource: 'api_connection_failover_probe');
       if (!ref.mounted) return false;
       next = bestHealthyCandidate(
@@ -437,6 +481,7 @@ class LineNotifier extends Notifier<LineConfig> {
     var next = bestHealthyCandidate(
       excludeId: state.id,
       requireFreshProbe: true,
+      maxTier: 2,
     );
     if (next == null) {
       log.i('[Line] ws failover: refreshHealthyLines');
@@ -445,10 +490,12 @@ class LineNotifier extends Notifier<LineConfig> {
       next = bestHealthyCandidate(
         excludeId: state.id,
         requireFreshProbe: true,
+        maxTier: 4,
       );
       next ??= bestHealthyCandidate(
         excludeId: state.id,
         requireFreshProbe: false,
+        maxTier: 4,
       );
     }
     if (next == null) {
@@ -522,14 +569,35 @@ class LineNotifier extends Notifier<LineConfig> {
     unawaited(ref.read(configStoreProvider.notifier).loadConfig());
   }
 
+  /// 已下发线路排在内置兜底前面，避免配置线还通时先用内置线。
+  List<LineConfig> _preferConfiguredHealthy(List<LineConfig> lines) {
+    final configuredIds = {
+      for (final line in LineRepository.instance.probeCandidateLines) line.id,
+    };
+    final cache = ref.read(lineProbeCacheProvider);
+    final copy = List<LineConfig>.from(lines);
+    copy.sort((a, b) {
+      final ra = configuredIds.contains(a.id) ? 0 : 1;
+      final rb = configuredIds.contains(b.id) ? 0 : 1;
+      if (ra != rb) return ra.compareTo(rb);
+      final byTier =
+          linePriorityTier(a.id).compareTo(linePriorityTier(b.id));
+      if (byTier != 0) return byTier;
+      final ma = cache[a.id]?.latencyMs ?? 1 << 30;
+      final mb = cache[b.id]?.latencyMs ?? 1 << 30;
+      return ma.compareTo(mb);
+    });
+    return copy;
+  }
+
   /// 从近期探活结果里选延迟最低的可用线（排除 [excludeId] 与 [excludeIds]）。
   ///
-  /// 默认仅 tier 1~3；[maxTier] 控制最高可用层级。
+  /// 默认仅主用+备用；应急线要等这两级都没有通线才进入候选。
   LineConfig? bestHealthyCandidate({
     required String excludeId,
     Set<String> excludeIds = const {},
     bool requireFreshProbe = false,
-    int maxTier = 3,
+    int maxTier = 2,
   }) {
     final tried = {...excludeIds, excludeId};
     final cache = ref.read(lineProbeCacheProvider);
@@ -542,38 +610,68 @@ class LineNotifier extends Notifier<LineConfig> {
 
     int tierRank(String id) => linePriorityTier(normalizeLegacyLineId(id));
 
-    bool tierAllowed(String id) => tierRank(id) <= maxTier;
+    LineConfig? pick(int tierCap) {
+      bool allowed(String id) => tierRank(id) <= tierCap;
+      final repo = LineRepository.instance;
+      final configuredIds = {
+        for (final line in repo.probeCandidateLines) line.id,
+      };
+      final configuredStillOpen = lastHealthyLines.any(
+        (line) =>
+            configuredIds.contains(line.id) &&
+            !tried.contains(line.id) &&
+            usable(line.id),
+      );
+      final fromLastPool = <LineConfig>[
+        ...lastHealthyLines.where(
+          (line) => allowed(line.id) && configuredIds.contains(line.id),
+        ),
+        if (!configuredStillOpen)
+          ...lastHealthyLines.where(
+            (line) => allowed(line.id) && !configuredIds.contains(line.id),
+          ),
+      ];
+      final fromLast = LineSwitchUtil.nextHealthyCandidate(
+        healthySortedByLatency: fromLastPool,
+        triedIds: tried,
+      );
+      if (fromLast != null && usable(fromLast.id)) return fromLast;
 
-    final fromLast = LineSwitchUtil.nextHealthyCandidate(
-      healthySortedByLatency: lastHealthyLines
-          .where((l) => tierAllowed(l.id))
-          .toList(growable: false),
-      triedIds: tried,
-    );
-    if (fromLast != null && usable(fromLast.id)) return fromLast;
-
-    final healthy = <({LineConfig line, int ms, int tier})>[];
-    for (final line in LineRepository.instance.probeCandidateLines) {
-      if (tried.contains(line.id)) continue;
-      if (!tierAllowed(line.id)) continue;
-      final entry = cache[line.id];
-      if (entry == null || !entry.ok) continue;
-      if (requireFreshProbe &&
-          !LineSwitchUtil.isProbeFreshForApiFailover(entry)) {
-        continue;
+      final pool = <LineConfig>[
+        ...repo.probeCandidateLines,
+        if (tierCap >= 3 && !configuredStillOpen) ...repo.builtinFallbackLines,
+      ];
+      final healthy = <({LineConfig line, int ms, int tier, int rank})>[];
+      for (final line in pool) {
+        if (tried.contains(line.id)) continue;
+        if (!allowed(line.id)) continue;
+        final entry = cache[line.id];
+        if (entry == null || !entry.ok) continue;
+        if (requireFreshProbe &&
+            !LineSwitchUtil.isProbeFreshForApiFailover(entry)) {
+          continue;
+        }
+        healthy.add((
+          line: line,
+          ms: entry.latencyMs ?? 999999,
+          tier: tierRank(line.id),
+          rank: configuredIds.contains(line.id) ? 0 : 1,
+        ));
       }
-      healthy.add((
-        line: line,
-        ms: entry.latencyMs ?? 999999,
-        tier: tierRank(line.id),
-      ));
+      healthy.sort((a, b) {
+        final byRank = a.rank.compareTo(b.rank);
+        if (byRank != 0) return byRank;
+        final byTier = a.tier.compareTo(b.tier);
+        if (byTier != 0) return byTier;
+        return a.ms.compareTo(b.ms);
+      });
+      return healthy.isEmpty ? null : healthy.first.line;
     }
-    healthy.sort((a, b) {
-      final byTier = a.tier.compareTo(b.tier);
-      if (byTier != 0) return byTier;
-      return a.ms.compareTo(b.ms);
-    });
-    return healthy.isEmpty ? null : healthy.first.line;
+
+    final picked = pick(maxTier);
+    if (picked != null || maxTier >= 4) return picked;
+    // 主用和备用都没有通线时，才看应急配置线和内置兜底。
+    return pick(4);
   }
 
   /// 对齐 uniapp probeLineWithStatus：更新 chip 探活状态。
@@ -741,11 +839,11 @@ class LineNotifier extends Notifier<LineConfig> {
       final manager = ref.read(lineManagerProvider);
       final prior = ref.read(lineProbeCacheProvider);
       final networkType = await _deviceNetworkType();
-      // 面板全量重检只打可见/启用表；日常与登录探活用启用∪400+种子。
+      // 日常和登录只探已拉取的线路。内置线路不放进这张表。
       final probeLines = exhaustive
           ? kVisibleLines
           : LineRepository.instance.probeCandidateLines;
-      final results = exhaustive
+      var results = exhaustive
           ? await manager.probeAll(lines: probeLines)
           : fastAuth
               ? await manager.probeAllBatchedForAuth(
@@ -757,9 +855,57 @@ class LineNotifier extends Notifier<LineConfig> {
                   lines: probeLines,
                   priorHealth: prior,
                   deviceNetworkType: networkType,
-                  maxTier: exhaustive ? 4 : 3,
+                  // 日常只探主用和备用。配置里的应急线等这两级都失败再探。
+                  maxTier: 2,
                 );
       if (!ref.mounted) return;
+      if (!exhaustive && !fastAuth) {
+        final normalOk = results.any(
+          (r) => r.outcome.ok && linePriorityTier(r.line.id) <= 2,
+        );
+        if (!normalOk) {
+          final probed = {for (final r in results) r.line.id};
+          final emergency = probeLines
+              .where(
+                (line) =>
+                    isEmergencyTierLine(line.id) && !probed.contains(line.id),
+              )
+              .toList(growable: false);
+          if (emergency.isNotEmpty) {
+            log.i(
+              '[Line] primary+backup down, probe configured emergency '
+              '${emergency.length}',
+            );
+            final extra = await manager.probeAllBatched(
+              lines: emergency,
+              priorHealth: prior,
+              deviceNetworkType: networkType,
+              maxTier: 4,
+            );
+            if (!ref.mounted) return;
+            results = [...results, ...extra];
+          }
+        }
+      }
+      if (!exhaustive &&
+          LineRepository.instance.hasRemoteConfig &&
+          !results.any((r) => r.outcome.ok)) {
+        final fallback = LineRepository.instance.builtinFallbackLines;
+        if (fallback.isNotEmpty) {
+          log.i(
+            '[Line] configured lines down, probe builtin fallback '
+            '${fallback.map((e) => e.id).join(",")}',
+          );
+          // 内置也按主用、备用、应急逐级，通一条即停，不先打备用应急。
+          final extra = await manager.probeAllBatchedForAuth(
+            lines: fallback,
+            priorHealth: prior,
+            deviceNetworkType: networkType,
+          );
+          if (!ref.mounted) return;
+          results = [...results, ...extra];
+        }
+      }
 
       final healthy = <({LineConfig line, int ms})>[];
       final cacheUpdates = <String, LineProbeCacheEntry>{};
@@ -819,9 +965,13 @@ class LineNotifier extends Notifier<LineConfig> {
             if (byTier != 0) return byTier;
             return a.ms.compareTo(b.ms);
           });
-        lastHealthyLines = merged.map((e) => e.line).toList(growable: false);
+        lastHealthyLines = _preferConfiguredHealthy(
+          merged.map((e) => e.line).toList(growable: false),
+        );
       } else {
-        lastHealthyLines = healthy.map((e) => e.line).toList(growable: false);
+        lastHealthyLines = _preferConfiguredHealthy(
+          healthy.map((e) => e.line).toList(growable: false),
+        );
       }
       // 当前线拉配置失败时：任意探通线都可补拉完整线路表。
       if (!configReached && lastHealthyLines.isNotEmpty) {
@@ -905,14 +1055,46 @@ class LineNotifier extends Notifier<LineConfig> {
       final manager = ref.read(lineManagerProvider);
       final prior = ref.read(lineProbeCacheProvider);
       final networkType = await _deviceNetworkType();
-      final results = await manager.probeAllBatched(
+      var results = await manager.probeAllBatched(
         lines: LineRepository.instance.probeCandidateLines,
         priorHealth: prior,
         maxBatches: 1,
         deviceNetworkType: networkType,
-        maxTier: 3,
+        maxTier: 2,
       );
       if (!ref.mounted) return;
+      final normalOk = results.any(
+        (r) => r.outcome.ok && linePriorityTier(r.line.id) <= 2,
+      );
+      if (!normalOk) {
+        final emergency = LineRepository.instance.probeCandidateLines
+            .where((line) => isEmergencyTierLine(line.id))
+            .toList(growable: false);
+        if (emergency.isNotEmpty) {
+          final extra = await manager.probeAllBatched(
+            lines: emergency,
+            priorHealth: prior,
+            maxBatches: 1,
+            deviceNetworkType: networkType,
+            maxTier: 4,
+          );
+          if (!ref.mounted) return;
+          results = [...results, ...extra];
+        }
+      }
+      if (LineRepository.instance.hasRemoteConfig &&
+          !results.any((r) => r.outcome.ok)) {
+        final fallback = LineRepository.instance.builtinFallbackLines;
+        if (fallback.isNotEmpty) {
+          final extra = await manager.probeAllBatchedForAuth(
+            lines: fallback,
+            priorHealth: prior,
+            deviceNetworkType: networkType,
+          );
+          if (!ref.mounted) return;
+          results = [...results, ...extra];
+        }
+      }
 
       final cacheUpdates = <String, LineProbeCacheEntry>{};
       var okCount = 0;
@@ -941,12 +1123,14 @@ class LineNotifier extends Notifier<LineConfig> {
         ...ref.read(lineProbeCacheProvider),
         ...cacheUpdates,
       };
-      lastHealthyLines = mergeSilentHealthyLines(
-        previousHealthy: lastHealthyLines,
-        cache: mergedCache,
-        batchResults: results,
-        nowMs: DateTime.now().millisecondsSinceEpoch,
-        ttlMs: silentHealthyTtl.inMilliseconds,
+      lastHealthyLines = _preferConfiguredHealthy(
+        mergeSilentHealthyLines(
+          previousHealthy: lastHealthyLines,
+          cache: mergedCache,
+          batchResults: results,
+          nowMs: DateTime.now().millisecondsSinceEpoch,
+          ttlMs: silentHealthyTtl.inMilliseconds,
+        ),
       );
       await ref.read(lineEventQueueProvider).record(
             eventType: 'line_probe_round',
@@ -1131,7 +1315,7 @@ class LineNotifier extends Notifier<LineConfig> {
     if (!ref.mounted) return null;
 
     LineConfig? pick() => LineSwitchUtil.nextHealthyCandidate(
-          healthySortedByLatency: lastHealthyLines,
+          healthySortedByLatency: _preferConfiguredHealthy(lastHealthyLines),
           triedIds: triedIds,
         );
 

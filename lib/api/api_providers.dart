@@ -7,6 +7,7 @@ import 'data_collect_api.dart';
 import 'friend_api.dart';
 import 'group_api.dart';
 import 'message_api.dart';
+import 'pwd_reset_api.dart';
 import 'system_api.dart';
 import 'user_api.dart';
 
@@ -27,3 +28,5 @@ final fileApiProvider =
     Provider<FileApi>((ref) => FileApi(ref.read(dioClientProvider)));
 final dataCollectApiProvider = Provider<DataCollectApi>(
     (ref) => DataCollectApi(ref.read(dioClientProvider)));
+final pwdResetApiProvider = Provider<PwdResetApi>(
+    (ref) => PwdResetApi(ref.read(dioClientProvider)));

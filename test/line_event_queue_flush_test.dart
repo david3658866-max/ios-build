@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vortek/core/config/app_constants.dart';
 import 'package:vortek/core/line/line_config.dart';
 import 'package:vortek/core/storage/kv_store.dart';
@@ -66,6 +67,7 @@ void main() {
   });
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     hiveDir = await Directory.systemTemp.createTemp('line_event_queue_');
     Hive.init(hiveDir.path);
     kv = await KvStore.open();

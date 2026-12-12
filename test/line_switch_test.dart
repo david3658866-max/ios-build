@@ -4,6 +4,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vortek/core/di/app_providers.dart';
 import 'package:vortek/core/line/line_config.dart';
 import 'package:vortek/core/line/line_manager.dart';
@@ -470,6 +471,7 @@ void main() {
     late ProviderContainer container;
 
     setUp(() async {
+      SharedPreferences.setMockInitialValues({});
       dir = await Directory.systemTemp.createTemp('line_switch_');
       Hive.init(dir.path);
       kv = await KvStore.open();
@@ -501,7 +503,7 @@ void main() {
     });
 
     test('切换不同线路 forceReconnect 到新 wsUrl', () async {
-      final target = kBuiltinProdLines.firstWhere((e) => e.id == 'line8');
+      final target = kBuiltinProdLines.firstWhere((e) => e.id == 'line4');
       final outcome =
           await container.read(lineProvider.notifier).switchTo(target.id);
       expect(outcome.success, isTrue);

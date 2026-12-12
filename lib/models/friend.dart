@@ -16,6 +16,7 @@ class Friend {
     this.remarkNickName,
     this.headImage,
     this.companyName,
+    this.phone,
     this.isDnd = false,
     this.isTop = false,
     this.deleted = false,
@@ -37,6 +38,8 @@ class Friend {
   final String? headImage;
   @JsonKey(fromJson: JsonParse.asNullableString)
   final String? companyName;
+  @JsonKey(fromJson: JsonParse.asNullableString)
+  final String? phone;
   @JsonKey(fromJson: JsonParse.asBool)
   final bool isDnd;
   @JsonKey(fromJson: JsonParse.asBool)
@@ -60,6 +63,7 @@ class Friend {
     String? remarkNickName,
     String? headImage,
     String? companyName,
+    String? phone,
     bool? isDnd,
     bool? isTop,
     bool? deleted,
@@ -76,6 +80,7 @@ class Friend {
       remarkNickName: remarkNickName ?? this.remarkNickName,
       headImage: headImage ?? this.headImage,
       companyName: companyName ?? this.companyName,
+      phone: phone ?? this.phone,
       isDnd: isDnd ?? this.isDnd,
       isTop: isTop ?? this.isTop,
       deleted: deleted ?? this.deleted,

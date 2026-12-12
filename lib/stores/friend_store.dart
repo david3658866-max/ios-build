@@ -164,20 +164,7 @@ class FriendStore extends Notifier<FriendState> {
   void removeFriend(int id) {
     final list = state.friends.map((f) {
       if (f.id != id) return f;
-      return Friend(
-        id: f.id,
-        nickName: f.nickName,
-        showNickName: f.showNickName,
-        remarkNickName: f.remarkNickName,
-        headImage: f.headImage,
-        companyName: f.companyName,
-        isDnd: f.isDnd,
-        isTop: f.isTop,
-        deleted: true,
-        online: f.online,
-        onlineWeb: f.onlineWeb,
-        onlineApp: f.onlineApp,
-      );
+      return f.copyWith(deleted: true);
     }).toList();
     state = state.copyWith(friends: list);
   }
@@ -202,16 +189,7 @@ class FriendStore extends Notifier<FriendState> {
       } else if (terminal == TerminalType.app) {
         app = online;
       }
-      return Friend(
-        id: f.id,
-        nickName: f.nickName,
-        showNickName: f.showNickName,
-        remarkNickName: f.remarkNickName,
-        headImage: f.headImage,
-        companyName: f.companyName,
-        isDnd: f.isDnd,
-        isTop: f.isTop,
-        deleted: f.deleted,
+      return f.copyWith(
         online: web || app,
         onlineWeb: web,
         onlineApp: app,
@@ -313,7 +291,12 @@ class FriendStore extends Notifier<FriendState> {
     final idx = list.indexWhere((f) => f.id == friend.id);
     if (idx >= 0) {
       final old = list[idx];
+      // 部分接口（如改备注）可能不回传 phone，避免冲掉已有手机号。
+      final mergedPhone = (friend.phone == null || friend.phone!.trim().isEmpty)
+          ? old.phone
+          : friend.phone;
       list[idx] = friend.copyWith(
+        phone: mergedPhone,
         online: old.online,
         onlineWeb: old.onlineWeb,
         onlineApp: old.onlineApp,

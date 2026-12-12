@@ -1,19 +1,35 @@
+import '../../core/enums/chat_type.dart';
 import '../../core/storage/app_database.dart';
 import '../../core/ws/ws_event.dart';
+import 'chat_search_util.dart';
 
-/// 会话列表展示过滤。对齐 chat.vue isShowChat + showChats。
-bool matchesChatSearch(Chat chat, String searchText) {
-  if (searchText.isEmpty) return true;
-  return (chat.showName ?? '').contains(searchText);
+/// 会话列表展示过滤。对齐 chat.vue / im-web：昵称备注 + 私聊手机号。
+bool matchesChatSearch(
+  Chat chat,
+  String searchText, {
+  String? peerPhone,
+}) {
+  return matchPrivateChatKeyword(
+    showName: chat.showName,
+    keyword: searchText,
+    peerPhone: chat.type == ChatType.private ? peerPhone : null,
+  );
 }
 
 List<Chat> filterChatsForDisplay(
   List<Chat> chats,
   String searchText, {
   int limit = 30,
+  String? Function(Chat chat)? peerPhoneOf,
 }) {
   return chats
-      .where((c) => matchesChatSearch(c, searchText))
+      .where(
+        (c) => matchesChatSearch(
+          c,
+          searchText,
+          peerPhone: peerPhoneOf?.call(c),
+        ),
+      )
       .take(limit)
       .toList();
 }

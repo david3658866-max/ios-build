@@ -14,6 +14,13 @@ abstract final class TrustedUrlUtil {
     '.bgznp.com',
     '.de010.com',
     '.xingyu.com',
+    '.bobobo.site',
+    '.panjimaoxian.site',
+    '.bxyyz.top',
+    '.ydyss.com',
+    '.tararaja.com',
+    '.fbfxi.com',
+    '.mayazozy.com',
   ];
 
   static bool isTrustedHttpUrl(String? raw) {

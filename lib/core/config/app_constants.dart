@@ -1,10 +1,10 @@
 /// 应用级常量（对应 im-uniapp `.env.js` 中与平台无关的配置）。
 abstract final class AppConstants {
   /// 应用名称（页面文案统一读取）。
-  static const String appName = '星语';
+  static const String appName = '细聊';
 
   /// 客户端版本号（随登录上送 clientVersion）。后续接 package_info 后改为动态读取。
-  static const String appVersion = '1.0.15';
+  static const String appVersion = '1.0.16';
 
   /// 是否开放 App 检查/热更新（对齐 im-uniapp `.env.js` UPGRADE_ENABLED）。
   static const bool upgradeEnabled = false;
@@ -18,6 +18,9 @@ abstract final class AppConstants {
 
   /// 两次 WebSocket 连接的最小间隔，过于频繁的重连需等满该时间。
   static const Duration reconnectMinInterval = Duration(seconds: 10);
+
+  /// 「发送中」超过该时长仍无服务端 id，才标为失败（弱网重试窗口）。
+  static const Duration sendingStaleTimeout = Duration(minutes: 5);
 
   /// 进入会话/翻页时单次拉取的消息条数。
   static const int messagePageSize = 30;

@@ -214,13 +214,14 @@ class OfflineSync {
     final localCount =
         await db.messageDao.countMessages(chatType, targetId);
 
-    // 群聊/系统：本地已加载且无角标时可跳过，避免重复全量。
+    // 群聊/系统：本地已加载且无角标、且已够一页时可跳过，避免重复全量。
+    // 不足一页时仍要 recent-seed（旧包/空库补洞抬高 minId 后的残缺态）。
     // 私聊绝不短路：角标为 0 + 已 messagesLoaded 仍可能缺中间/已读空洞，
     // 必须走 gap 补拉 + id>minId 增量。
     if (!force &&
         chatType != ChatType.private &&
         chat.messagesLoaded &&
-        localCount > 0 &&
+        localCount >= ChatMessageWindowConfig.initialPullSize &&
         chat.unreadCount <= 0) {
       log.i(
         '[Offline] chat offline skip loaded $chatType/$targetId count=$localCount',
@@ -237,6 +238,11 @@ class OfflineSync {
     final lastMsgId = refreshed?.lastMsgId ?? 0;
     // 私聊始终先拉未读：进会话可能已清 unreadCount，但中间空洞仍需补齐。
     final needUnread = chatType == ChatType.private;
+    // 空库 / 残缺本地：必须用 minId=0 打「最近一页」种子（服务端 selectChatRecent）。
+    // 若先补洞再把 minId 抬到未读最大 id，会跳过历史与己方消息，新手机往往只剩几条未读，
+    // 且消息太少无法上滑触顶加载更早历史。
+    final needRecentSeed =
+        localCount < ChatMessageWindowConfig.initialPullSize;
 
     final dispatcher = ref.read(messageDispatcherProvider);
     final config = ref.read(configStoreProvider.notifier);
@@ -251,12 +257,21 @@ class OfflineSync {
       }
 
       final batchSize = ChatMessageWindowConfig.initialPullSize;
-      var minId = dbMax > lastMsgId ? dbMax : lastMsgId;
-      // 未读补洞后再读一次本地 max，避免仍用旧 cursor。
-      final afterUnreadMax =
-          await db.messageDao.maxMessageId(chatType, targetId);
-      if (afterUnreadMax > minId) {
-        minId = afterUnreadMax;
+      int minId;
+      if (needRecentSeed) {
+        minId = 0;
+        log.i(
+          '[Offline] chat offline recent-seed $chatType/$targetId '
+          'localCount=$localCount',
+        );
+      } else {
+        minId = dbMax > lastMsgId ? dbMax : lastMsgId;
+        // 未读补洞后再读一次本地 max，避免仍用旧 cursor。
+        final afterUnreadMax =
+            await db.messageDao.maxMessageId(chatType, targetId);
+        if (afterUnreadMax > minId) {
+          minId = afterUnreadMax;
+        }
       }
       var totalFetched = 0;
       var syncedToEnd = false;
@@ -271,22 +286,26 @@ class OfflineSync {
             syncedToEnd = true;
             break;
           }
+          var batchMaxId = minId;
           for (final m in msgs) {
+            final id = m.id ?? 0;
+            if (id > batchMaxId) batchMaxId = id;
             await dispatcher.dispatch(CmdType.privateMessage, m.toJson());
           }
           final maxId = await db.messageDao.maxMessageId(chatType, targetId);
-          if (maxId > 0) {
-            await db.chatDao.bumpLastMsgId(chatType, targetId, maxId);
+          final advanceTo = batchMaxId > maxId ? batchMaxId : maxId;
+          if (advanceTo > 0) {
+            await db.chatDao.bumpLastMsgId(chatType, targetId, advanceTo);
           }
           totalFetched += msgs.length;
-          if (maxId <= minId) {
+          if (advanceTo <= minId) {
             log.w(
               '[Offline] chat offline cursor stalled $chatType/$targetId '
-              'minId=$minId maxId=$maxId fetched=${msgs.length}',
+              'minId=$minId maxId=$advanceTo fetched=${msgs.length}',
             );
             break;
           }
-          minId = maxId;
+          minId = advanceTo;
           if (msgs.length < batchSize) {
             syncedToEnd = true;
             break;
@@ -303,22 +322,26 @@ class OfflineSync {
             syncedToEnd = true;
             break;
           }
+          var batchMaxId = minId;
           for (final m in msgs) {
+            final id = m.id ?? 0;
+            if (id > batchMaxId) batchMaxId = id;
             await dispatcher.dispatch(CmdType.groupMessage, m.toJson());
           }
           final maxId = await db.messageDao.maxMessageId(chatType, targetId);
-          if (maxId > 0) {
-            await db.chatDao.bumpLastMsgId(chatType, targetId, maxId);
+          final advanceTo = batchMaxId > maxId ? batchMaxId : maxId;
+          if (advanceTo > 0) {
+            await db.chatDao.bumpLastMsgId(chatType, targetId, advanceTo);
           }
           totalFetched += msgs.length;
-          if (maxId <= minId) {
+          if (advanceTo <= minId) {
             log.w(
               '[Offline] chat offline cursor stalled $chatType/$targetId '
-              'minId=$minId maxId=$maxId fetched=${msgs.length}',
+              'minId=$minId maxId=$advanceTo fetched=${msgs.length}',
             );
             break;
           }
-          minId = maxId;
+          minId = advanceTo;
           if (msgs.length < batchSize) {
             syncedToEnd = true;
             break;
@@ -457,6 +480,8 @@ Future<void> runOfflineSyncAfterWsLogin(Ref ref) async {
   config.setChatSyncLoading(true);
   try {
     await () async {
+      // 先补发仍在「发送中」的消息，再把超时僵尸标失败。
+      await ref.read(chatStoreProvider).retryPendingSends();
       await ref.read(chatStoreProvider).repairStaleSendingMessages();
       await Future.wait([
         ref.read(friendStoreProvider.notifier).loadFriends().catchError((_) {}),

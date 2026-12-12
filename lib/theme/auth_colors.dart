@@ -8,9 +8,9 @@ abstract final class AuthColors {
   static const accent = Color(0xFF3E45D7);
   static const accentDeep = Color(0xFF2F35B5);
   static const accentSoft = Color(0xFFE7E8FB);
-  static const sheetBg = Color(0xFFF5F5FD);
-  static const sheetBgEnd = Color(0xFFEEEEFB);
-  static const pageBg = Color(0xFFE8E8F6);
+  static const sheetBg = Color(0xFFF7F4FF);
+  static const sheetBgEnd = Color(0xFFEDE8FA);
+  static const pageBg = Color(0xFFE6E1F6);
   static const text = Color(0xFF1F2937);
   static const textMuted = Color(0xFF6B7280);
   static const placeholder = Color(0xFF9CA3AF);

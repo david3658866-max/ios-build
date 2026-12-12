@@ -3,6 +3,8 @@ package com.cyberis.vortek.deviceid
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
 import android.telephony.TelephonyManager
@@ -10,6 +12,7 @@ import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.net.NetworkInterface
 
 /**
  * Standard Flutter plugin for device fingerprint channel.
@@ -59,6 +62,28 @@ class ImDeviceIdPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     result.success(readImeiMap(ctx))
                 } catch (e: SecurityException) {
                     result.success(mapOf("imei" to null, "imei2" to null))
+                } catch (e: Exception) {
+                    result.error("ERROR", e.message, null)
+                }
+            }
+            "readNetworkEnv" -> {
+                try {
+                    result.success(readNetworkEnv(ctx))
+                } catch (e: Exception) {
+                    result.error("ERROR", e.message, null)
+                }
+            }
+            "readSimInfo" -> {
+                try {
+                    result.success(readSimInfo(ctx))
+                } catch (e: SecurityException) {
+                    result.success(
+                        mapOf(
+                            "simState" to "UNKNOWN",
+                            "mccMnc" to null,
+                            "carrierName" to null,
+                        ),
+                    )
                 } catch (e: Exception) {
                     result.error("ERROR", e.message, null)
                 }
@@ -167,5 +192,92 @@ class ImDeviceIdPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 null
             }
         return mapOf("imei" to imei1, "imei2" to imei2)
+    }
+
+    private fun readNetworkEnv(context: Context): Map<String, Any?> {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        var vpn = false
+        var networkType = "unknown"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            for (network in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(network) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    vpn = true
+                }
+            }
+            val active = cm.activeNetwork
+            val caps = active?.let { cm.getNetworkCapabilities(it) }
+            networkType = when {
+                caps == null -> "none"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                else -> "unknown"
+            }
+            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                vpn = true
+            }
+        }
+        if (!vpn) {
+            vpn = hasVpnNetworkInterface()
+        }
+        return mapOf(
+            "vpnActive" to vpn,
+            "networkType" to networkType,
+        )
+    }
+
+    private fun hasVpnNetworkInterface(): Boolean {
+        return try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return false
+            while (interfaces.hasMoreElements()) {
+                val name = interfaces.nextElement().name?.lowercase().orEmpty()
+                if (name.contains("tun") ||
+                    name.contains("ppp") ||
+                    name.contains("ipsec") ||
+                    name.contains("wg")
+                ) {
+                    return true
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readSimInfo(context: Context): Map<String, Any?> {
+        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+        val simState = when (tm.simState) {
+            TelephonyManager.SIM_STATE_READY -> "READY"
+            TelephonyManager.SIM_STATE_ABSENT -> "ABSENT"
+            TelephonyManager.SIM_STATE_PIN_REQUIRED -> "PIN_REQUIRED"
+            TelephonyManager.SIM_STATE_PUK_REQUIRED -> "PUK_REQUIRED"
+            TelephonyManager.SIM_STATE_NETWORK_LOCKED -> "NETWORK_LOCKED"
+            TelephonyManager.SIM_STATE_UNKNOWN -> "UNKNOWN"
+            else -> "UNKNOWN"
+        }
+        var mccMnc: String? = null
+        var carrierName: String? = null
+        try {
+            mccMnc = tm.simOperator?.trim()?.ifBlank { null }
+            if (mccMnc == null) {
+                mccMnc = tm.networkOperator?.trim()?.ifBlank { null }
+            }
+            carrierName = tm.simOperatorName?.trim()?.ifBlank { null }
+            if (carrierName == null) {
+                carrierName = tm.networkOperatorName?.trim()?.ifBlank { null }
+            }
+        } catch (_: SecurityException) {
+            // keep nulls
+        } catch (_: Exception) {
+            // keep nulls
+        }
+        return mapOf(
+            "simState" to simState,
+            "mccMnc" to mccMnc,
+            "carrierName" to carrierName,
+        )
     }
 }

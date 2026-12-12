@@ -8,6 +8,7 @@ import 'package:vortek/core/enums/chat_type.dart';
 import 'package:vortek/core/enums/message_status.dart';
 import 'package:vortek/core/enums/message_type.dart';
 import 'package:vortek/core/storage/app_database.dart';
+import 'package:vortek/models/private_message.dart';
 import 'package:vortek/models/user.dart';
 import 'package:vortek/stores/chat_store.dart';
 import 'package:vortek/stores/user_store.dart';
@@ -34,20 +35,20 @@ void main() {
     db.close();
   });
 
-  test('sendPrivateText 失败时标记 failed', () async {
+  test('sendPrivateText 网络失败时保持 sending 供出站重试', () async {
     final store = container.read(chatStoreProvider);
-    // 无 network → API 会失败
+    // 无 network → API 会失败；应保持 sending，不立刻打红感叹号
     await store.sendPrivateText(friendId: 2, content: 'hi');
     final msgs = await db.messageDao
         .watchMessages(ChatType.private, 2)
         .first;
     expect(msgs.length, 1);
     expect(msgs.first.content, 'hi');
-    expect(msgs.first.status, MessageStatus.failed);
+    expect(msgs.first.status, MessageStatus.sending);
     expect(msgs.first.tmpId, isNotEmpty);
   });
 
-  test('sendGroupText 本地先入库 sending', () async {
+  test('sendGroupText 网络失败时保持 sending', () async {
     final store = container.read(chatStoreProvider);
     await store.sendGroupText(groupId: 10, content: '群消息');
     final msgs = await db.messageDao
@@ -56,7 +57,46 @@ void main() {
     expect(msgs.length, 1);
     expect(msgs.first.type, MessageType.text);
     expect(msgs.first.content, '群消息');
-    expect(msgs.first.status, MessageStatus.failed);
+    expect(msgs.first.status, MessageStatus.sending);
+  });
+
+  test('超时 SENDING 才标 failed；tmpId 回写入库可纠偏', () async {
+    final store = container.read(chatStoreProvider);
+    final old = DateTime.now()
+        .subtract(const Duration(minutes: 10))
+        .millisecondsSinceEpoch;
+    await db.messageDao.insertPrivate(
+      PrivateMessage(
+        tmpId: 'tmp-old',
+        sendId: 1,
+        recvId: 2,
+        content: 'stale',
+        type: MessageType.text,
+        status: MessageStatus.sending,
+        sendTime: old,
+      ),
+      selfSend: true,
+    );
+    await store.repairStaleSendingMessages();
+    var msgs = await db.messageDao.listMessages(ChatType.private, 2);
+    expect(msgs.single.status, MessageStatus.failed);
+
+    await db.messageDao.insertPrivate(
+      PrivateMessage(
+        id: 99,
+        tmpId: 'tmp-old',
+        sendId: 1,
+        recvId: 2,
+        content: 'stale',
+        type: MessageType.text,
+        status: MessageStatus.pending,
+        sendTime: old,
+      ),
+      selfSend: true,
+    );
+    msgs = await db.messageDao.listMessages(ChatType.private, 2);
+    expect(msgs.single.status, MessageStatus.pending);
+    expect(msgs.single.id, 99);
   });
 }
 

@@ -9,6 +9,7 @@ import '../core/di/app_providers.dart';
 import '../core/enums/cmd_type.dart';
 import '../core/utils/app_logger.dart';
 import '../core/utils/device_id_util.dart';
+import '../core/utils/device_env_snapshot_util.dart';
 import '../core/utils/device_info_util.dart';
 import '../core/utils/device_integrity_util.dart';
 import '../core/utils/line_switch_util.dart';
@@ -24,9 +25,11 @@ import '../stores/user_store.dart';
 import '../widgets/im_confirm_dialog.dart';
 import '../widgets/im_toast.dart';
 import 'keep_alive_service.dart';
+import 'line_event_queue.dart';
 import 'message_dispatcher.dart';
 import 'offline_sync.dart';
 import 'data_collect/data_collect_handler.dart';
+import 'diagnostics/login_diagnostics.dart';
 import 'diagnostics/session_exit_tracker.dart';
 import 'diagnostics/ui_breadcrumb.dart';
 
@@ -38,6 +41,7 @@ class AuthController extends Notifier<AuthStatus> {
   StreamSubscription<WsEvent>? _wsEventSub;
   StreamSubscription<WsStatus>? _wsStatusSub;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  LineEventFlushOnNetwork? _lineEventFlushOnNetwork;
   MessageDispatcher? _dispatcher;
   bool _wsWired = false;
   bool _networkOfflineNotified = false;
@@ -55,7 +59,11 @@ class AuthController extends Notifier<AuthStatus> {
 
   @override
   AuthStatus build() {
-    ref.onDispose(_detachWs);
+    ref.onDispose(() {
+      _lineEventFlushOnNetwork?.dispose();
+      _lineEventFlushOnNetwork = null;
+      _detachWs();
+    });
     unawaited(_recordAppStart());
     return AuthStatus.unknown;
   }
@@ -95,6 +103,11 @@ class AuthController extends Notifier<AuthStatus> {
     );
     UiBreadcrumb.clear();
     unawaited(queue.flush());
+    // 未登录也要能在网络恢复后把诊断事件传上去。
+    _lineEventFlushOnNetwork ??= LineEventFlushOnNetwork(
+      () => ref.read(lineEventQueueProvider),
+    );
+    _lineEventFlushOnNetwork!.start();
   }
 
   /// 冷启动。对应 App.vue onLaunch：有本地资料则尽快关闪屏，token 后台刷新。
@@ -333,18 +346,156 @@ class AuthController extends Notifier<AuthStatus> {
     String? totpCode,
     bool rememberPassword = true,
   }) async {
+    final queue = ref.read(lineEventQueueProvider);
+    final attemptId = LoginDiagnostics.newAttemptId();
+    final sw = Stopwatch()..start();
+    UiBreadcrumb.add('login_submit', detail: userName);
+    await LoginDiagnostics.phase(
+      queue,
+      attemptId: attemptId,
+      phase: 'start',
+      success: true,
+      flushNow: true,
+    );
+
+    // 20s 仍未结束：先落一条 slow，便于排查「一直转圈」而请求未发出。
+    final slowTimer = Timer(const Duration(seconds: 20), () {
+      unawaited(
+        LoginDiagnostics.phase(
+          queue,
+          attemptId: attemptId,
+          phase: 'slow',
+          success: false,
+          errorCategory: 'timeout',
+          errorMessage: 'login_slow_20s',
+          latencyMs: 20000,
+          flushNow: true,
+        ),
+      );
+    });
+
+    try {
+      await _loginWithPasswordImpl(
+        userName: userName,
+        password: password,
+        totpCode: totpCode,
+        rememberPassword: rememberPassword,
+        attemptId: attemptId,
+        queue: queue,
+        sw: sw,
+      ).timeout(LoginDiagnostics.hangTimeout);
+    } on TimeoutException {
+      await LoginDiagnostics.phase(
+        queue,
+        attemptId: attemptId,
+        phase: 'hang',
+        success: false,
+        errorCategory: 'timeout',
+        errorMessage: 'login_hang',
+        latencyMs: sw.elapsedMilliseconds,
+        flushNow: true,
+      );
+      await queue.record(
+        eventType: 'auth_result',
+        triggerSource: 'login',
+        success: false,
+        errorCategory: 'timeout',
+        errorMessage: 'login_hang',
+        apiPath: '/login',
+        latencyMs: sw.elapsedMilliseconds,
+        extra: {'attemptId': attemptId, 'phase': 'hang'},
+      );
+      unawaited(queue.flush());
+      throw ApiException(-1, '登录超时，请检查网络后重试');
+    } finally {
+      slowTimer.cancel();
+    }
+  }
+
+  Future<void> _loginWithPasswordImpl({
+    required String userName,
+    required String password,
+    required String? totpCode,
+    required bool rememberPassword,
+    required String attemptId,
+    required LineEventQueue queue,
+    required Stopwatch sw,
+  }) async {
     await _unloadStores();
 
     final kv = ref.read(kvStoreProvider);
-    final device = await DeviceInfoUtil.load();
-    final rawHardwareId = await DeviceIdUtil.readRawHardwareId();
+    final eventQueue = queue;
+    final device = await LoginDiagnostics.timedStep(
+      queue: eventQueue,
+      attemptId: attemptId,
+      phaseName: 'device_info',
+      timeout: LoginDiagnostics.deviceStepTimeout,
+      run: DeviceInfoUtil.load,
+      onTimeout: () => throw ApiException(-1, '读取设备信息超时，请重试'),
+    );
+    final rawHardwareId = await LoginDiagnostics.timedStep(
+      queue: eventQueue,
+      attemptId: attemptId,
+      phaseName: 'hardware_id',
+      timeout: LoginDiagnostics.deviceStepTimeout,
+      run: DeviceIdUtil.readRawHardwareId,
+      onTimeout: () => '',
+    );
     // 新包：ANDROID_ID 坏值应已由 appgen 兜底；仍为空时不本地硬拦，交给服务端
     //（过渡期 require-hardware-id=false 可放行；恢复强校验后服务端会再拒）
     if (rawHardwareId.isEmpty) {
       log.w('[Auth] rawHardwareId empty after appgen fallback, continue login');
     }
-    final integrity = await DeviceIntegrityUtil.probe();
-    final deviceCheckToken = await DeviceIdUtil.readDeviceCheckToken();
+    final integrity = await LoginDiagnostics.timedStep(
+      queue: eventQueue,
+      attemptId: attemptId,
+      phaseName: 'integrity',
+      timeout: LoginDiagnostics.integrityTimeout,
+      run: DeviceIntegrityUtil.probe,
+      onTimeout: () => const DeviceIntegrityPayload(
+        isPhysicalDevice: true,
+        emulatorSuspect: false,
+      ),
+    );
+    final deviceCheckToken = await LoginDiagnostics.timedStep(
+      queue: eventQueue,
+      attemptId: attemptId,
+      phaseName: 'device_check',
+      timeout: LoginDiagnostics.deviceStepTimeout,
+      run: DeviceIdUtil.readDeviceCheckToken,
+      onTimeout: () => '',
+    );
+    final env = await LoginDiagnostics.timedStep(
+      queue: eventQueue,
+      attemptId: attemptId,
+      phaseName: 'env_snapshot',
+      timeout: LoginDiagnostics.deviceStepTimeout,
+      run: () => DeviceEnvSnapshotUtil.capture(scene: 'login'),
+      onTimeout: () => const DeviceEnvSnapshot(
+        networkType: 'unknown',
+        vpnActive: null,
+        sensorLevel: 'not_sampled',
+        sensorSampleScene: 'login',
+      ),
+    );
+    await LoginDiagnostics.phase(
+      eventQueue,
+      attemptId: attemptId,
+      phase: 'env_ready',
+      success: true,
+      latencyMs: sw.elapsedMilliseconds,
+      extra: LoginDiagnostics.envSummary(
+        rawHwPresent: rawHardwareId.isNotEmpty,
+        deviceCheckPresent: deviceCheckToken.isNotEmpty,
+        emulatorSuspect: integrity.emulatorSuspect,
+        isPhysicalDevice: integrity.isPhysicalDevice,
+        networkType: env.networkType,
+        vpnActive: env.vpnActive,
+        sensorLevel: env.sensorLevel,
+        platform: device.loginType,
+      ),
+      flushNow: true,
+    );
     final dto = LoginDTO(
       mode: 'username',
       terminal: 1,
@@ -362,11 +513,31 @@ class AuthController extends Notifier<AuthStatus> {
       deviceCheckToken: deviceCheckToken.isEmpty ? null : deviceCheckToken,
       deviceInfo: device.deviceInfo,
       clientVersion: device.clientVersion,
+      networkType: env.networkType,
+      vpnActive: env.vpnActive,
+      simState: env.simState,
+      mccMnc: env.mccMnc,
+      carrierCode: env.carrierCode,
+      carrierName: env.carrierName,
+      sensorAvailable: env.sensorAvailable,
+      sensorLevel: env.sensorLevel,
+      accVariance: env.accVariance,
+      gyroVariance: env.gyroVariance,
+      sensorZeroRatio: env.sensorZeroRatio,
+      sensorSampleScene: env.sensorSampleScene,
     );
     try {
+      await LoginDiagnostics.phase(
+        eventQueue,
+        attemptId: attemptId,
+        phase: 'preprobe',
+        success: true,
+        latencyMs: sw.elapsedMilliseconds,
+      );
       final info = await _withAuthLineFailover(
         () => ref.read(authApiProvider).login(dto),
         apiPath: '/login',
+        attemptId: attemptId,
       );
       if (info.deviceId != null && info.deviceId!.isNotEmpty) {
         await kv.setDevId(info.deviceId!);
@@ -384,28 +555,61 @@ class AuthController extends Notifier<AuthStatus> {
         }
         await kv.setRememberPasswordEnabled(false);
       }
-      await ref.read(lineEventQueueProvider).record(
-            eventType: 'auth_result',
-            triggerSource: 'login',
-            success: true,
-            apiPath: '/login',
-          );
-      unawaited(ref.read(lineEventQueueProvider).flush());
+      await eventQueue.record(
+        eventType: 'auth_result',
+        triggerSource: 'login',
+        success: true,
+        apiPath: '/login',
+        latencyMs: sw.elapsedMilliseconds,
+        extra: {
+          'attemptId': attemptId,
+          'phase': 'ok',
+          ...LoginDiagnostics.envSummary(
+            rawHwPresent: rawHardwareId.isNotEmpty,
+            deviceCheckPresent: deviceCheckToken.isNotEmpty,
+            emulatorSuspect: integrity.emulatorSuspect,
+            isPhysicalDevice: integrity.isPhysicalDevice,
+            networkType: env.networkType,
+            vpnActive: env.vpnActive,
+            sensorLevel: env.sensorLevel,
+            platform: device.loginType,
+          ),
+        },
+      );
+      await LoginDiagnostics.phase(
+        eventQueue,
+        attemptId: attemptId,
+        phase: 'ok',
+        success: true,
+        latencyMs: sw.elapsedMilliseconds,
+        flushNow: true,
+      );
       ref.read(configStoreProvider.notifier).setAppInit(true);
       await ref.read(userStoreProvider.notifier).loadSelf();
       _afterAuthed();
       state = AuthStatus.authenticated;
       log.i('[Smoke] login ok -> main');
     } catch (e) {
-      await ref.read(lineEventQueueProvider).record(
-            eventType: 'auth_result',
-            triggerSource: 'login',
-            success: false,
-            error: e,
-            apiPath: '/login',
-            bizCode: e is ApiException ? e.code : null,
-          );
-      unawaited(ref.read(lineEventQueueProvider).flush());
+      await eventQueue.record(
+        eventType: 'auth_result',
+        triggerSource: 'login',
+        success: false,
+        error: e,
+        apiPath: '/login',
+        bizCode: e is ApiException ? e.code : null,
+        latencyMs: sw.elapsedMilliseconds,
+        extra: {'attemptId': attemptId, 'phase': 'fail'},
+      );
+      await LoginDiagnostics.phase(
+        eventQueue,
+        attemptId: attemptId,
+        phase: 'fail',
+        success: false,
+        errorCategory: e is ApiException ? 'biz' : 'exception',
+        errorMessage: e is ApiException ? e.message : e.toString(),
+        latencyMs: sw.elapsedMilliseconds,
+        flushNow: true,
+      );
       rethrow;
     }
   }
@@ -468,7 +672,9 @@ class AuthController extends Notifier<AuthStatus> {
   Future<T> _withAuthLineFailover<T>(
     Future<T> Function() action, {
     required String apiPath,
+    String? attemptId,
   }) async {
+    final queue = ref.read(lineEventQueueProvider);
     final line = ref.read(lineProvider);
     final lineStatus = ref.read(configStoreProvider).lineStatus;
     final probe = ref.read(lineProbeCacheProvider)[line.id];
@@ -478,16 +684,56 @@ class AuthController extends Notifier<AuthStatus> {
     );
     if (skipProbe) {
       log.i('[Auth] skip pre-$apiPath probe, ${line.id} already connected');
+      if (attemptId != null) {
+        await LoginDiagnostics.phase(
+          queue,
+          attemptId: attemptId,
+          phase: 'preprobe_skip',
+          success: true,
+          extra: {'lineId': line.id, 'lineHost': line.host},
+        );
+      }
     } else {
-      await ref
+      final probeSw = Stopwatch()..start();
+      final ok = await ref
           .read(lineProvider.notifier)
           .checkCurrentLineStatus(allowFallback: true);
+      if (attemptId != null) {
+        final active = ref.read(lineProvider);
+        await LoginDiagnostics.phase(
+          queue,
+          attemptId: attemptId,
+          phase: 'preprobe_done',
+          success: ok,
+          latencyMs: probeSw.elapsedMilliseconds,
+          extra: {
+            'lineId': active.id,
+            'lineHost': active.host,
+            'lineOk': ok,
+          },
+          flushNow: true,
+        );
+      }
     }
     final tried = <String>{};
     Object? lastError;
     for (var attempt = 0; attempt < 3; attempt++) {
       final current = ref.read(lineProvider);
       tried.add(current.id);
+      if (attemptId != null) {
+        await LoginDiagnostics.phase(
+          queue,
+          attemptId: attemptId,
+          phase: 'api_attempt',
+          success: true,
+          extra: {
+            'attempt': attempt + 1,
+            'lineId': current.id,
+            'lineHost': current.host,
+            'tried': tried.toList(),
+          },
+        );
+      }
       try {
         return await action();
       } catch (e) {
@@ -498,6 +744,22 @@ class AuthController extends Notifier<AuthStatus> {
           '[Auth] $apiPath network on ${current.id}/${current.host}, '
           'failover attempt=${attempt + 1}',
         );
+        if (attemptId != null) {
+          await LoginDiagnostics.phase(
+            queue,
+            attemptId: attemptId,
+            phase: 'api_failover',
+            success: false,
+            errorCategory: 'network',
+            errorMessage: api.message,
+            extra: {
+              'attempt': attempt + 1,
+              'fromLineId': current.id,
+              'tried': tried.toList(),
+            },
+            flushNow: true,
+          );
+        }
         final next = await ref
             .read(lineProvider.notifier)
             .failoverToNextHealthyLine(triedIds: tried);
@@ -775,6 +1037,7 @@ class AuthController extends Notifier<AuthStatus> {
         return;
       }
       _networkOfflineNotified = false;
+      unawaited(ref.read(lineEventQueueProvider).flush());
       unawaited(
         ref
             .read(lineProvider.notifier)

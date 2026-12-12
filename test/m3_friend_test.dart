@@ -53,6 +53,15 @@ void main() {
       expect(groups.first.friends.single.id, 1);
     });
 
+    test('搜索可按手机号匹配', () {
+      final groups = groupFriendsByPinyin(const [
+        Friend(id: 1, showNickName: '8强还/袁帅', phone: '13182807881'),
+        Friend(id: 2, showNickName: '李四', phone: '13900001111'),
+      ], '13182807881');
+      expect(groups.length, 1);
+      expect(groups.first.friends.single.id, 1);
+    });
+
     test('非字母昵称归入 #', () {
       final groups = groupFriendsByPinyin(const [
         Friend(id: 1, showNickName: '123'),

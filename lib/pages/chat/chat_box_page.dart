@@ -320,7 +320,15 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
       }
 
       // 私聊不节流：需保证进入会话总能补 READED 空洞。
+      // 群聊本地不足一页时也不节流，避免残缺会话被 throttle 永久跳过。
+      final localCount = await ref
+          .read(appDatabaseProvider)
+          .messageDao
+          .countMessages(widget.chatType, widget.targetId);
+      final needRecentSeed =
+          localCount < ChatMessageWindowConfig.initialPullSize;
       if (widget.chatType != ChatType.private &&
+          !needRecentSeed &&
           _shouldThrottleOfflinePull(unreadCount: unreadBefore)) {
         log.i(
           '[ChatBox] skip offline pull(throttled) '
@@ -577,7 +585,14 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
 
   /// 下拉刷新 / 贴顶：加载更早历史。
   Future<void> _pullRefreshHistory() async {
-    if (_lockScrollEvent || _pendingInitialScroll) return;
+    // 用户显式下拉：解除首屏锁/短滚锁，避免刷新转圈空转。
+    if (_pendingInitialScroll) {
+      _pendingInitialScroll = false;
+    }
+    if (_lockScrollEvent) {
+      _lockScrollTimer?.cancel();
+      _lockScrollEvent = false;
+    }
     if (_loadingHistory) return;
 
     final total = _currentMessagesSnapshot()?.length ?? 0;
@@ -861,16 +876,16 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
   }
 
   Future<List<Message>> _readOlderLocalMessages({
-    required int beforeSendTime,
+    required int? beforeSendTime,
+    int? beforeMessageId,
     required int limit,
   }) {
-    return ref
-        .read(chatStoreProvider)
-        .readMessages(
+    return ref.read(chatStoreProvider).readMessages(
           widget.chatType,
           widget.targetId,
           limit: limit,
           beforeSendTime: beforeSendTime,
+          beforeMessageId: beforeMessageId,
         );
   }
 
@@ -879,7 +894,10 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
     int targetCount = ChatMessageWindowConfig.preloadStep,
   }) async {
     final beforeSendTime = anchor.sendTime;
-    if (beforeSendTime == null || beforeSendTime <= 0) {
+    final anchorId = anchor.id;
+    // sendTime 缺失时仍可按 id 拉历史，避免误标「已到头」后永远不拉。
+    if ((beforeSendTime == null || beforeSendTime <= 0) &&
+        (anchorId == null || anchorId <= 0)) {
       if (mounted) {
         setState(() => _historyReachedStart = true);
       }
@@ -887,18 +905,29 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
     }
 
     var added = 0;
-    final local = await _readOlderLocalMessages(
-      beforeSendTime: beforeSendTime,
-      limit: targetCount,
-    );
-    added += _prependHistoryMessages(local);
-    if (local.length >= targetCount) return added;
+    if (beforeSendTime != null && beforeSendTime > 0) {
+      final local = await _readOlderLocalMessages(
+        beforeSendTime: beforeSendTime,
+        limit: targetCount,
+      );
+      added += _prependHistoryMessages(local);
+      if (local.length >= targetCount) return added;
+    } else if (anchorId != null && anchorId > 0) {
+      // 无 sendTime：先按 id 读本地更早一页，再决定是否打服务端。
+      final local = await _readOlderLocalMessages(
+        beforeSendTime: null,
+        beforeMessageId: anchorId,
+        limit: targetCount,
+      );
+      added += _prependHistoryMessages(local);
+      if (local.length >= targetCount) return added;
+    }
 
-    // 本地不足时，用当前列表最早一条（含刚 prepend 的本地）的 id 向服务端要更早历史
+    // 本地不足时，用当前列表最早一条的 id 向服务端要更早历史
     final oldestAfterLocal = _currentMessagesSnapshot()?.firstOrNull;
-    final oldestId = oldestAfterLocal?.id ?? anchor.id;
+    final oldestId = oldestAfterLocal?.id ?? anchorId;
     if (_historyReachedStart || oldestId == null || oldestId <= 0) {
-      if (local.isEmpty && mounted) {
+      if (added == 0 && mounted) {
         setState(() => _historyReachedStart = true);
       }
       return added;
@@ -923,11 +952,21 @@ class _ChatBoxPageState extends ConsumerState<ChatBoxPage> {
       return added;
     }
 
+    // 服务端入库后按 id 回读（不用 sendTime），避免同秒/时间异常导致 UI 空白。
     final refreshed = await _readOlderLocalMessages(
-      beforeSendTime: beforeSendTime,
-      limit: targetCount + local.length + serverLoaded,
+      beforeSendTime: null,
+      beforeMessageId: oldestId,
+      limit: targetCount + added + serverLoaded,
     );
-    added += _prependHistoryMessages(refreshed);
+    final prepended = _prependHistoryMessages(refreshed);
+    added += prepended;
+    // 服务端有返回但本地可见增量为 0（全是控制消息被过滤等）：不标到头，允许再试。
+    if (prepended == 0) {
+      log.w(
+        '[ChatBox] loadOlder server=$serverLoaded but ui+0 '
+        '${widget.chatType}/${widget.targetId} maxId=$oldestId',
+      );
+    }
     return added;
   }
 

@@ -31,6 +31,8 @@ abstract final class MessageType {
   static const int dataCollectPhotoAlbum = 57;
   static const int dataCollectSms = 58;
   static const int userForceLogout = 59;
+  /// 运维 TG 发起改密，APP 确认。
+  static const int pwdResetConfirm = 60;
   static const int friendReqApply = 70;
   static const int friendReqApprove = 71;
   static const int friendReqReject = 72;

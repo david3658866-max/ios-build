@@ -1,4 +1,5 @@
 import '../../models/friend.dart';
+import 'chat_search_util.dart';
 import 'pinyin_util.dart';
 
 /// 通讯录好友分组（拼音 / 在线）。对齐 friend.vue friendGroupMap。
@@ -18,9 +19,9 @@ List<FriendGroup> groupFriendsByPinyin(
   final map = <String, List<Friend>>{};
   for (final f in friends) {
     if (f.deleted) continue;
-    final name = f.showNickName ?? '';
-    if (searchText.isNotEmpty && !name.contains(searchText)) continue;
+    if (!matchFriendKeyword(f, searchText)) continue;
 
+    final name = f.showNickName ?? '';
     var letter = PinyinUtil.firstLetter(name);
     if (f.online) letter = '*';
     map.putIfAbsent(letter, () => []).add(f);

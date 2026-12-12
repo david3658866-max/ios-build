@@ -90,13 +90,30 @@ void main() {
 
     final reached = await repo.refreshFromRemote(dio);
     expect(reached, isTrue);
-    expect(repo.configVersion, 'merge-verify-v1');
-    final ids = repo.productionLines.map((e) => e.id).toList();
-    expect(ids, ['line1', 'lineX']);
-    expect(
-      repo.productionLines.firstWhere((e) => e.id == 'lineX').name,
-      'REMOTE_VERIFY_LINE',
-    );
+    expect(repo.hasRemoteConfig, isTrue);
+    expect(repo.productionLines.map((e) => e.id).toList(), ['line1', 'lineX']);
+    expect(repo.productionLines.first.host, 'kivola.de010.com');
+    expect(repo.probeCandidateLines.map((e) => e.id).toList(), ['line1', 'lineX']);
+    expect(repo.builtinFallbackLines.map((e) => e.host), [
+      'ukk.ydyss.com',
+      'tara.tararaja.com',
+      'baa.fbfxi.com',
+      'maya.mayazozy.com',
+    ]);
+    expect(repo.builtinFallbackLines.map((e) => e.id), [
+      'builtin-line1',
+      'builtin-line2',
+      'builtin-line3',
+      'builtin-line4',
+    ]);
+    expect(repo.configPullLines.map((e) => e.host).toList(), [
+      'kivola.de010.com',
+      'new.de010.com',
+      'ukk.ydyss.com',
+      'tara.tararaja.com',
+      'baa.fbfxi.com',
+      'maya.mayazozy.com',
+    ]);
   });
 
   test('refreshFromRemote uses absolute baseUrl when provided', () async {
@@ -135,18 +152,122 @@ void main() {
     );
     expect(reached, isTrue);
     expect(hitPath, 'https://breeze.bgznp.com/api/line/config');
-    expect(repo.configVersion, 'via-healthy-v1');
-    expect(repo.productionLines.single.id, 'line5');
+    expect(repo.productionLines.single.host, 'breeze.bgznp.com');
+    expect(repo.builtinFallbackLines.map((e) => e.host), [
+      'ukk.ydyss.com',
+      'tara.tararaja.com',
+      'baa.fbfxi.com',
+      'maya.mayazozy.com',
+    ]);
   });
 
-    test('prod builtins seed 37 tier-ordered lines', () {
-    expect(kBuiltinProdLines.length, 37);
-    expect(kBuiltinProdLines.first.id, 'line1');
-    expect(kBuiltinProdLines.first.host, 'jjk5.bobobo.site');
-    expect(kBuiltinProdLines[1].id, 'line2');
-    expect(kBuiltinProdLines[1].host, 'xtwg.bobobo.site');
-    expect(kBuiltinProdLines.last.id, 'line37');
-    expect(kLineConfigVersion, '2026-08-19-prod-tiered');
+  test('prod builtins seed four lines in emergency order', () {
+    expect(kBuiltinProdLines.length, 4);
+    expect(kBuiltinProdLines[0].host, 'ukk.ydyss.com');
+    expect(kBuiltinProdLines[1].host, 'tara.tararaja.com');
+    expect(kBuiltinProdLines[2].host, 'baa.fbfxi.com');
+    expect(kBuiltinProdLines[3].host, 'maya.mayazozy.com');
+    expect(kBuiltinProdLines[0].scanUrl, 'https://ukk.ydyss.com');
+    expect(kBuiltinProdLines[1].scanUrl, 'https://tara.tararaja.com');
+    expect(kBuiltinProdLines[2].scanUrl, 'https://baa.fbfxi.com');
+    expect(kBuiltinProdLines[3].scanUrl, 'https://maya.mayazozy.com');
+    expect(linePriorityTier('line1'), 1);
+    expect(linePriorityTier('line2'), 2);
+    expect(linePriorityTier('line3'), 3);
+    expect(linePriorityTier('line4'), 4);
+    expect(linePriorityTier('builtin-line1'), 1);
+    expect(linePriorityTier('builtin-line3'), 3);
+    expect(linePriorityTier('builtin-line4'), 4);
+    expect(isActiveTierLine('line2'), isTrue);
+    expect(isEmergencyTierLine('line3'), isTrue);
+    expect(isEmergencyTierLine('line4'), isTrue);
+    expect(kLineConfigVersion, '2026-12-12-ydyss-scan');
+    final rewritten = retainBuiltinProdHosts([
+      const LineConfig(
+        id: 'line1',
+        name: '主用线路',
+        label: 'ukk.ydyss.com',
+        host: 'ukk.ydyss.com',
+        baseUrl: 'https://ukk.ydyss.com/api',
+        wsUrl: 'wss://ukk.ydyss.com/im',
+        scanUrl: 'https://jjk5.bobobo.site',
+      ),
+    ]);
+    expect(rewritten.single.scanUrl, 'https://ukk.ydyss.com');
     expect(normalizeLegacyLineId('line448'), 'line1');
+  });
+
+  test('five server lines still keep all four builtin hosts as fallback', () async {
+    final repo = LineRepository.instance;
+    final dio = Dio();
+    dio.httpClientAdapter = _MemAdapter((options) {
+      final lines = [
+        ['line1', 'jjk.hpp100.com'],
+        ['line2', 'xtw.hpp100.com'],
+        ['line3', 'xtwg.bobobo.site'],
+        ['line4', 'jjk5.bobobo.site'],
+        ['line39', 'okup.panjimaoxian.site'],
+      ];
+      final payload = {
+        'configVersion': 'five-v1',
+        'notModified': false,
+        'lines': [
+          for (final pair in lines)
+            {
+              'id': pair[0],
+              'name': pair[0],
+              'label': pair[1],
+              'host': pair[1],
+              'baseUrl': 'https://${pair[1]}/api',
+              'wsUrl': 'wss://${pair[1]}/im',
+              'scanUrl': 'https://${pair[1]}',
+            },
+        ],
+      };
+      return ResponseBody.fromString(
+        jsonEncode(payload),
+        200,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+    });
+
+    final reached = await repo.refreshFromRemote(dio);
+    expect(reached, isTrue);
+    expect(repo.productionLines.map((e) => e.id), [
+      'line1',
+      'line2',
+      'line3',
+      'line4',
+      'line39',
+    ]);
+    expect(repo.builtinFallbackLines.map((e) => e.host), [
+      'ukk.ydyss.com',
+      'tara.tararaja.com',
+      'baa.fbfxi.com',
+      'maya.mayazozy.com',
+    ]);
+    expect(repo.builtinFallbackLines.map((e) => e.id), [
+      'builtin-line1',
+      'builtin-line2',
+      'builtin-line3',
+      'builtin-line4',
+    ]);
+    expect(repo.configPullLines.map((e) => e.host), [
+      'jjk.hpp100.com',
+      'xtw.hpp100.com',
+      'xtwg.bobobo.site',
+      'jjk5.bobobo.site',
+      'okup.panjimaoxian.site',
+      'ukk.ydyss.com',
+      'tara.tararaja.com',
+      'baa.fbfxi.com',
+      'maya.mayazozy.com',
+    ]);
+    final restored = repo.byId('builtin-line1');
+    expect(restored.id, 'builtin-line1');
+    expect(restored.host, 'ukk.ydyss.com');
+    expect(repo.byId('line1').host, 'jjk.hpp100.com');
   });
 }

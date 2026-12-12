@@ -264,12 +264,13 @@ void main() {
     expect(ids.skip(1).toSet(), {'line99', 'line100'});
   });
 
-  test('active tier pool is line1-line6', () {
-    expect(kPreferredBuiltinLineIds.length, 6);
+  test('active tier pool is primary and backup only', () {
+    expect(kPreferredBuiltinLineIds, {'line1', 'line2'});
     expect(isActiveTierLine('line1'), isTrue);
-    expect(isActiveTierLine('line6'), isTrue);
-    expect(isActiveTierLine('line7'), isFalse);
-    expect(linePriorityTier('line7'), 4);
+    expect(isActiveTierLine('line2'), isTrue);
+    expect(isActiveTierLine('line3'), isFalse);
+    expect(isEmergencyTierLine('line3'), isTrue);
+    expect(linePriorityTier('line4'), 4);
     expect(normalizeLegacyLineId('line448'), 'line1');
   });
 

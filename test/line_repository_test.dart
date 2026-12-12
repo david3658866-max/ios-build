@@ -22,25 +22,33 @@ void main() {
       repo.productionLines.map((e) => e.toJson()).toList(),
     );
     expect(
-      encoded.contains('jjk5') ||
-          encoded.contains('bobobo') ||
+      encoded.contains('ydyss') ||
+          encoded.contains('tararaja') ||
           encoded.contains('kivola'),
       isTrue,
     );
-    // 冷启动时探活池应覆盖全部内置种子。
+    // 还没拉到配置时，内置线路只作为引导探活池。
+    expect(repo.hasRemoteConfig, isFalse);
     expect(
-      repo.probeCandidateLines.length,
-      greaterThanOrEqualTo(kBuiltinProductionLines.length),
+      repo.probeCandidateLines.map((e) => e.id).toList(),
+      kBuiltinProductionLines.map((e) => e.id).toList(),
     );
+    expect(repo.builtinFallbackLines, isEmpty);
+    expect(repo.configPullLines.map((e) => e.id).toList(), [
+      'line1',
+      'line2',
+      'line3',
+      'line4',
+    ]);
   });
 
   test('mergeWithBuiltins keeps remote enabled; probe pool still has seeds', () {
-    final remote = kPreferredBuiltinLineIds.take(3).map((id) {
+    final remote = kPreferredBuiltinLineIds.map((id) {
       final seed = kBuiltinProdLines.firstWhere((e) => e.id == id);
       return seed;
     }).toList();
     final merged = LineRepository.mergeWithBuiltins(remote);
-    expect(merged.length, 3);
+    expect(merged.length, kPreferredBuiltinLineIds.length);
     // byId 仍能解析未下发种子（failover 用）；merge 不含远程未启用的种子。
     final seedId = kBuiltinProdLines
         .firstWhere((e) => remote.every((r) => r.id != e.id))

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/config/app_constants.dart';
 import '../../theme/auth_colors.dart';
 
 /// Cold-start atmospheric splash (full-bleed), covers system logo splash.
@@ -27,7 +28,7 @@ class StartupSplashPage extends StatelessWidget {
               decoration: const BoxDecoration(gradient: AuthColors.heroGradient),
               alignment: Alignment.center,
               child: const Text(
-                '星语',
+                AppConstants.appName,
                 style: TextStyle(
                   color: Colors.white,
                   fontSize: 40,

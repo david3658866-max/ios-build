@@ -115,7 +115,7 @@ Future<void> main() async {
     return false;
   };
 
-  log.i('星语 IM 启动');
+  log.i('细聊 IM 启动');
   debugPrint('[main] runApp');
   // 尽早挂上原生截屏 EventChannel，避免进会话前 sink 为空。
   ScreenshotDetectService.ensureListening();

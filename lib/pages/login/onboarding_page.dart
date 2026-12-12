@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../core/config/app_constants.dart';
 import '../../core/di/app_providers.dart';
 import '../../router/app_router.dart';
 import '../../theme/auth_colors.dart';
@@ -107,7 +108,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
                   color: AuthColors.heroMid,
                   alignment: Alignment.center,
                   child: const Text(
-                    '星语',
+                    AppConstants.appName,
                     style: TextStyle(
                       color: Colors.white,
                       fontSize: 36,

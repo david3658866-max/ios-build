@@ -9,6 +9,7 @@ import '../../core/utils/auth_login_mode_util.dart';
 import '../../core/http/api_result.dart';
 import '../../router/app_router.dart';
 import '../../services/auth_controller.dart';
+import '../../services/diagnostics/ui_breadcrumb.dart';
 import '../../stores/config_store.dart';
 import '../../theme/im_colors.dart';
 import '../../theme/rpx.dart';
@@ -84,6 +85,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     if (_submitting) return;
     setState(() => _submitting = true);
     try {
+      UiBreadcrumb.add('login_tap', detail: phone);
       await _loginWithPassword(phone: phone, password: pwd);
     } catch (e) {
       final api = asApiException(e);

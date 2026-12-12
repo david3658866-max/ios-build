@@ -46,16 +46,23 @@ class MessageDao extends DatabaseAccessor<AppDatabase> with _$MessageDaoMixin {
   }
 
   /// 一次性读取最近消息（进聊天页首屏预填，对齐 uniapp 内存 messages）。
+  ///
+  /// [beforeMessageId] 优先于 [beforeSendTime]：历史补拉后按 id 回读，
+  /// 避免同秒/sendTime 缺失导致「服务端已入库但 UI 读不到」。
   Future<List<Message>> listMessages(
     String chatType,
     int chatTargetId, {
     int limit = 30,
     int? beforeSendTime,
+    int? beforeMessageId,
   }) async {
     final q = select(messages)
       ..where((t) {
         final base =
             t.chatType.equals(chatType) & t.chatTargetId.equals(chatTargetId);
+        if (beforeMessageId != null && beforeMessageId > 0) {
+          return base & t.id.isSmallerThanValue(beforeMessageId);
+        }
         if (beforeSendTime == null) return base;
         return base & t.sendTime.isSmallerThanValue(beforeSendTime);
       })
@@ -261,6 +268,34 @@ class MessageDao extends DatabaseAccessor<AppDatabase> with _$MessageDaoMixin {
     );
   }
 
+  /// 仅当仍是「发送中」时标失败，避免覆盖已成功回写的状态。
+  Future<void> markFailedIfSending(String tmpId) async {
+    await (update(messages)
+          ..where(
+            (t) =>
+                t.tmpId.equals(tmpId) &
+                t.status.equals(MessageStatus.sending),
+          ))
+        .write(
+      const MessagesCompanion(status: Value(MessageStatus.failed)),
+    );
+  }
+
+  /// 待出站重试：本地「发送中」且尚无服务端 id 的自发消息。
+  Future<List<Message>> listSendingSelfMessages({int limit = 50}) async {
+    final q = select(messages)
+      ..where(
+        (t) =>
+            t.selfSend.equals(true) &
+            t.status.equals(MessageStatus.sending) &
+            t.id.isNull() &
+            t.tmpId.isNotNull(),
+      )
+      ..orderBy([(t) => OrderingTerm.asc(t.sendTime)])
+      ..limit(limit);
+    return q.get();
+  }
+
   Future<void> clearAll() => delete(messages).go();
 
   Future<int> countMessages(String chatType, int chatTargetId) async {
@@ -314,10 +349,17 @@ class MessageDao extends DatabaseAccessor<AppDatabase> with _$MessageDaoMixin {
     return deleted;
   }
 
-  /// 冷启动修复：残留「发送中」标记为失败。对齐 chatStore.loadChat。
-  Future<void> markSendingAsFailed() async {
+  /// 将超过 [olderThanMs] 仍停在「发送中」的消息标为失败。
+  /// 默认只清僵尸，避免 WS 重连误伤还在飞的发送。
+  Future<void> markSendingAsFailed({required int olderThanMs}) async {
+    final cutoff =
+        DateTime.now().millisecondsSinceEpoch - olderThanMs;
     await (update(messages)
-          ..where((t) => t.status.equals(MessageStatus.sending)))
+          ..where(
+            (t) =>
+                t.status.equals(MessageStatus.sending) &
+                t.sendTime.isSmallerThanValue(cutoff),
+          ))
         .write(const MessagesCompanion(status: Value(MessageStatus.failed)));
   }
 
@@ -350,7 +392,7 @@ class MessageDao extends DatabaseAccessor<AppDatabase> with _$MessageDaoMixin {
           .getSingleOrNull();
       if (existing != null) {
         await (update(messages)..where((t) => t.rowId.equals(existing.rowId)))
-            .write(companion);
+            .write(_mergeIncoming(existing, companion));
         return false;
       }
     }
@@ -360,11 +402,27 @@ class MessageDao extends DatabaseAccessor<AppDatabase> with _$MessageDaoMixin {
           .getSingleOrNull();
       if (existing != null) {
         await (update(messages)..where((t) => t.rowId.equals(existing.rowId)))
-            .write(companion);
+            .write(_mergeIncoming(existing, companion));
         return false;
       }
     }
     await into(messages).insert(companion);
     return true;
+  }
+
+  /// 用服务端回推/补洞覆盖本地失败或发送中；不把已读/已送达降级为 pending。
+  MessagesCompanion _mergeIncoming(Message existing, MessagesCompanion incoming) {
+    if (!incoming.status.present) return incoming;
+    final next = incoming.status.value;
+    final prev = existing.status;
+    final upgradingFromLocal =
+        prev == MessageStatus.failed || prev == MessageStatus.sending;
+    final wouldDowngrade = prev >= MessageStatus.delivered &&
+        next == MessageStatus.pending &&
+        !upgradingFromLocal;
+    if (wouldDowngrade) {
+      return incoming.copyWith(status: Value(prev));
+    }
+    return incoming;
   }
 }

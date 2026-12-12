@@ -1,3 +1,4 @@
+import "dart:async";
 import "dart:convert";
 
 import "package:dio/dio.dart";
@@ -26,7 +27,12 @@ class LineRepository {
   String _configVersion = kLineConfigVersion;
   bool _loaded = false;
 
+  /// 已经拿到过服务器线路表。为 false 时生产表只是内置引导，只用来拉配置。
+  bool _hasRemoteConfig = false;
+
   String get configVersion => _configVersion;
+
+  bool get hasRemoteConfig => _hasRemoteConfig;
 
   List<LineConfig> get productionLines =>
       List<LineConfig>.unmodifiable(_production);
@@ -35,25 +41,48 @@ class LineRepository {
       ? List<LineConfig>.unmodifiable([kLocalDevLine, ..._production])
       : productionLines;
 
-  /// 探活/failover 候选：远程启用表 ∪ 包内 400+ 种子（同 id 以远程为准）。
+  /// 日常探活只看已拉取的线路。还没拉到配置时，才用内置线路去拉。
+  List<LineConfig> get probeCandidateLines => _hasRemoteConfig
+      ? productionLines
+      : List<LineConfig>.unmodifiable(kBuiltinProductionLines);
+
+  /// 配置线路全失败后才探的内置线路。
   ///
-  /// 远程只下发 enabled 时，仍可用禁用种子救急；面板不直接展示整池。
-  List<LineConfig> get probeCandidateLines {
-    final byId = <String, LineConfig>{};
-    final order = <String>[];
+  /// 只按 host 去重。服务器线路也占用 line1–line4 时，仍要留下这四条，
+  /// 并用 builtin- 前缀避免和已下发线路抢同一个 id。
+  List<LineConfig> get builtinFallbackLines {
+    if (!_hasRemoteConfig) return const [];
+    final hosts = {
+      for (final line in _production) line.host.toLowerCase(),
+    };
+    return [
+      for (final seed in kBuiltinProductionLines)
+        if (!hosts.contains(seed.host.toLowerCase()))
+          asBuiltinFallback(seed),
+    ];
+  }
+
+  /// 拉配置顺序：先主用和备用，这两条都拉不到时才用应急线路。
+  List<LineConfig> get configPullLines {
+    final seen = <String>{};
+    final out = <LineConfig>[];
     void add(LineConfig line) {
-      if (line.id.isEmpty || byId.containsKey(line.id)) return;
-      byId[line.id] = line;
-      order.add(line.id);
+      if (line.id.isEmpty || !seen.add(line.id)) return;
+      out.add(line);
     }
 
-    for (final line in _production) {
+    final source =
+        _hasRemoteConfig ? _production : kBuiltinProductionLines;
+    for (final line in source) {
+      if (linePriorityTier(line.id) <= 2) add(line);
+    }
+    for (final line in source) {
+      if (linePriorityTier(line.id) > 2) add(line);
+    }
+    for (final line in builtinFallbackLines) {
       add(line);
     }
-    for (final seed in kBuiltinProductionLines) {
-      add(seed);
-    }
-    return [for (final id in order) byId[id]!];
+    return out;
   }
 
   LineConfig get defaultLine =>
@@ -100,6 +129,7 @@ class LineRepository {
       }
       if (lines.isEmpty) return;
       _production = mergeWithBuiltins(lines);
+      _hasRemoteConfig = true;
       _configVersion = version;
       log.i(
         "[Line] cache loaded version=$version "
@@ -117,6 +147,12 @@ class LineRepository {
     if (normalized == "line_local" && !kDebugMode) return _production.first;
     for (final line in visibleLines) {
       if (line.id == normalized) return line;
+    }
+    if (isBuiltinFallbackId(normalized)) {
+      final seedId = builtinFallbackSeedId(normalized);
+      for (final seed in kBuiltinProductionLines) {
+        if (seed.id == seedId) return asBuiltinFallback(seed);
+      }
     }
     // failover 可能落到未下发的内置种子。
     for (final seed in kBuiltinProductionLines) {
@@ -159,6 +195,12 @@ class LineRepository {
       final notModified = map["notModified"] == true;
       final version = (map["configVersion"] ?? "").toString();
       if (notModified) {
+        // 还没拉到过线路表时，notModified 不能把内置引导当成已下发配置。
+        if (!_hasRemoteConfig) {
+          log.w("[Line] remote config notModified before any pulled lines");
+          return false;
+        }
+        if (version.isNotEmpty) _configVersion = version;
         log.i("[Line] remote config notModified version=$version");
         return true;
       }
@@ -183,16 +225,11 @@ class LineRepository {
 
       final merged = mergeWithBuiltins(lines);
       _production = merged;
+      _hasRemoteConfig = true;
       if (version.isNotEmpty) {
         _configVersion = version;
       }
-      final kv = _kv;
-      if (kv != null) {
-        await kv.setLineConfigCache(
-          version: _configVersion,
-          linesJson: jsonEncode(merged.map((e) => e.toJson()).toList()),
-        );
-      }
+      await _persistLocal(_configVersion, merged);
       log.i(
         "[Line] remote applied version=$_configVersion "
         "lines=${merged.map((e) => e.id).join(",")}"
@@ -203,6 +240,15 @@ class LineRepository {
       log.w("[Line] remote config fail: $e");
       return false;
     }
+  }
+
+  Future<void> _persistLocal(String version, List<LineConfig> lines) async {
+    final kv = _kv;
+    if (kv == null) return;
+    await kv.setLineConfigCache(
+      version: version,
+      linesJson: jsonEncode(lines.map((e) => e.toJson()).toList()),
+    );
   }
 
   static String _lineConfigPath(String? baseUrl) {

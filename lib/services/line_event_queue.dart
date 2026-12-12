@@ -213,6 +213,16 @@ class LineEventQueue {
     if (type == 'ws_state' && (ws == 'connected' || ws == 'disconnected')) {
       return 5;
     }
+    // 登录卡死排查：phase/hang 优先于普通探活成功，避免被挤掉。
+    if (type == 'login_phase') {
+      final extra = event['extraJson']?.toString() ?? '';
+      if (extra.contains('"phase":"hang"') ||
+          extra.contains('"phase":"slow"') ||
+          !ok) {
+        return 5;
+      }
+      return 4;
+    }
     if (type == 'line_probe_round' || type == 'app_start') return 4;
     if (type == 'line_switch' || type == 'auth_result') return 3;
     if (!ok) return 2;

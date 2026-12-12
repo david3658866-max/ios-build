@@ -50,15 +50,19 @@ class ChatDao extends DatabaseAccessor<AppDatabase> with _$ChatDaoMixin {
   Stream<List<Chat>> watchChatSearch({
     required String keyword,
     required int limit,
+    Set<int> alsoPrivateTargetIds = const {},
   }) {
     final safeLimit = limit <= 0 ? 1 : limit;
     final safeKeyword = keyword.trim();
+    final phoneIds = alsoPrivateTargetIds.toList();
     final query = _orderedChatQuery()
-      ..where(
-        (t) =>
-            t.showName.isNotNull() &
-            t.showName.like('%$safeKeyword%'),
-      )
+      ..where((t) {
+        final byName =
+            t.showName.isNotNull() & t.showName.like('%$safeKeyword%');
+        if (phoneIds.isEmpty) return byName;
+        return byName |
+            (t.type.equals(ChatType.private) & t.targetId.isIn(phoneIds));
+      })
       ..limit(safeLimit);
     return query.watch();
   }
